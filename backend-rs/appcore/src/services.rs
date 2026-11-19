@@ -84,7 +84,7 @@ impl<'a, S: EventStore> AuctionService<'a, S> {
 		let (highest_bidder_id, current_price) =
 			bid_pricing(state, self.config.min_bid_increment);
 
-		let my_highest = viewer_id.map(|viewer| state.max_of_bidder(viewer)).flatten();
+		let my_highest = viewer_id.and_then(|viewer| state.max_of_bidder(viewer));
 		let is_highest_bidder = highest_bidder_id == viewer_id;
 
 		AuctionSummary {

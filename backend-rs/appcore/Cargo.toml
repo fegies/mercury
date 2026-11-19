@@ -17,3 +17,4 @@ rust_decimal = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
+wellspring = { workspace = true }

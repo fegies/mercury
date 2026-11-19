@@ -41,6 +41,7 @@ pub struct BidResult {
 	pub is_highest_bidder: bool,
 }
 
+#[derive(Clone)]
 pub struct ProvisionUserInput {
 	pub existing_user_id: Option<Uuid>,
 	pub issuer: String,
@@ -154,19 +155,17 @@ impl Decision<AuctionState> for UpdateAuction {
 				"Cannot update a closed auction.".into(),
 			));
 		}
-		if let Some(title) = &self.input.title {
-			if title.is_empty() {
-				return DecisionResult::Reject(InvariantViolation(
-					"Title must be non-empty.".into(),
-				));
-			}
+		if self.input.title.as_ref().is_some_and(|title| title.is_empty()) {
+			return DecisionResult::Reject(InvariantViolation("Title must be non-empty.".into()));
 		}
-		if let Some(minimum_price) = self.input.minimum_price {
-			if minimum_price < Decimal::ZERO {
-				return DecisionResult::Reject(InvariantViolation(
-					"Minimum price must be non-negative.".into(),
-				));
-			}
+		if self
+			.input
+			.minimum_price
+			.is_some_and(|minimum_price| minimum_price < Decimal::ZERO)
+		{
+			return DecisionResult::Reject(InvariantViolation(
+				"Minimum price must be non-negative.".into(),
+			));
 		}
 		DecisionResult::Accept {
 			output: true,

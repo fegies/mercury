@@ -193,6 +193,7 @@ where
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitResult {
 	Committed,
 	ConcurrencyConflict,

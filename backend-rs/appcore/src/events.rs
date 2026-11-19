@@ -60,7 +60,7 @@ pub struct AuctionCreated {
 	pub is_published: Option<bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AuctionUpdated {
 	pub auction_id: Uuid,

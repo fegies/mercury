@@ -1058,6 +1058,7 @@ name = "wellspring"
 version = "0.1.0"
 dependencies = [
  "erased-serde",
+ "serde",
  "time",
 ]
 

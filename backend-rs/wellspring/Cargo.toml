@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 erased-serde = { workspace = true }
+serde = { workspace = true }
 time = {workspace = true}
 
 [dev-dependencies]

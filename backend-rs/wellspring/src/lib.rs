@@ -1,9 +1,46 @@
 use std::{error::Error, fmt::Debug};
 
-use erased_serde::Serialize;
+use serde::Serialize;
 
 pub trait Event: Serialize {
-    fn event_type(&self) -> &'static str;
+	fn event_type(&self) -> &'static str;
+}
+
+/// Caller-chosen output wrapper for decisions committing more than one event type;
+/// serializes transparently so event payloads and dimensions stay flat.
+#[derive(Debug)]
+pub enum Either<A, B> {
+    A(A),
+    B(B),
+}
+
+impl<A, B> Event for Either<A, B>
+where
+	A: Event,
+	B: Event,
+{
+	fn event_type(&self) -> &'static str {
+		match self {
+			Self::A(event) => event.event_type(),
+			Self::B(event) => event.event_type(),
+		}
+	}
+}
+
+impl<A, B> serde::Serialize for Either<A, B>
+where
+	A: Event,
+	B: Event,
+{
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: serde::Serializer,
+	{
+		match self {
+			Self::A(event) => event.serialize(serializer),
+			Self::B(event) => event.serialize(serializer),
+		}
+	}
 }
 
 pub trait Aggregate {
@@ -19,10 +56,6 @@ pub trait Aggregate {
     ) -> Result<(), Self::Error>;
 }
 
-pub trait Fold<TEvent> {
-    fn incorporate(self, event: &TEvent) -> Self;
-}
-
 pub enum DecisionResult<TResult, TNewEvent, TErr, TSelectors> {
     Accept { output: TResult, events: TNewEvent },
     Reject(TErr),
@@ -30,8 +63,8 @@ pub enum DecisionResult<TResult, TNewEvent, TErr, TSelectors> {
 }
 
 pub trait EventSelector {
-    fn event_types<'s>(&'s self) -> &'s [&'s str];
-    fn dimensions(&self) -> &dyn Serialize;
+    fn event_types(&self) -> &[&str];
+    fn dimensions(&self) -> &dyn erased_serde::Serialize;
 }
 
 pub trait Decision<TContext>: Sized {
@@ -89,7 +122,7 @@ where
         match decision.decide(context, &selectors) {
             DecisionResult::Accept { output, events } => {
                 match commit_lease.commit_events(events).await? {
-                    CommitResult::Commited => {
+					CommitResult::Committed => {
                         return Ok(Ok(output));
                     }
                     CommitResult::ConcurrencyConflict => {
@@ -118,8 +151,8 @@ where
 }
 
 pub enum CommitResult {
-    Commited,
-    ConcurrencyConflict,
+	Committed,
+	ConcurrencyConflict,
 }
 
 #[allow(async_fn_in_trait)]

@@ -127,7 +127,7 @@ impl UpdateAuction {
 }
 
 impl Decision<AuctionState> for UpdateAuction {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionUpdated;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -168,7 +168,7 @@ impl Decision<AuctionState> for UpdateAuction {
 			));
 		}
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}
@@ -185,7 +185,7 @@ impl AddImages {
 }
 
 impl Decision<AuctionState> for AddImages {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionImagesAdded;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -215,7 +215,7 @@ impl Decision<AuctionState> for AddImages {
 			));
 		}
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}
@@ -232,7 +232,7 @@ impl RemoveImages {
 }
 
 impl Decision<AuctionState> for RemoveImages {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionImagesRemoved;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -264,7 +264,7 @@ impl Decision<AuctionState> for RemoveImages {
 			}
 		}
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}
@@ -282,7 +282,7 @@ impl ExtendAuctionClose {
 }
 
 impl Decision<AuctionState> for ExtendAuctionClose {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionCloseExtended;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -317,7 +317,7 @@ impl Decision<AuctionState> for ExtendAuctionClose {
 			));
 		}
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}
@@ -335,7 +335,7 @@ impl CloseAuction {
 }
 
 impl Decision<AuctionState> for CloseAuction {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionClosed;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -369,7 +369,7 @@ impl Decision<AuctionState> for CloseAuction {
 		};
 
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [event],
 		}
 	}
@@ -386,7 +386,7 @@ impl CancelAuction {
 }
 
 impl Decision<AuctionState> for CancelAuction {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionCancelled;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -409,7 +409,7 @@ impl Decision<AuctionState> for CancelAuction {
 			return DecisionResult::Reject(InvariantViolation("Auction is already closed.".into()));
 		}
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}

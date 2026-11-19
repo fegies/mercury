@@ -20,13 +20,12 @@ fn extend_open_auction_returns_true() {
 		test_now(),
 	);
 
-	let DecisionResult::Accept { output, .. } =
+	let DecisionResult::Accept { .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]
@@ -69,14 +68,13 @@ fn extend_after_previous_extension_allows_further_extension() {
 		test_now(),
 	);
 
-	let DecisionResult::Accept { output, .. } = evaluator.decide(
+	let DecisionResult::Accept { .. } = evaluator.decide(
 		fold_rows(&[row(&base_event, 1), row(&first_extension, 2)]).unwrap(),
 		&[],
 	) else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]

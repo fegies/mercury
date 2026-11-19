@@ -18,13 +18,12 @@ fn cancel_open_auction_returns_true() {
 	let base_event = auction_created(auction_id);
 	let evaluator = CancelAuction::new(input(auction_id));
 
-	let DecisionResult::Accept { output, .. } =
+	let DecisionResult::Accept { .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]
@@ -81,12 +80,11 @@ fn cancel_pending_extension_does_not_affect_cancellation() {
 	};
 	let evaluator = CancelAuction::new(input(auction_id));
 
-	let DecisionResult::Accept { output, .. } = evaluator.decide(
+	let DecisionResult::Accept { .. } = evaluator.decide(
 		fold_rows(&[row(&base_event, 1), row(&extended, 2)]).unwrap(),
 		&[],
 	) else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }

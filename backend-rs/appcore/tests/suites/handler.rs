@@ -15,7 +15,7 @@ struct EchoDecision {
 }
 
 impl Decision<AuctionState> for EchoDecision {
-	type Output = bool;
+	type Output = ();
 	type TNewEvent = AuctionClosed;
 	type TErr = InvariantViolation;
 	type TSelector<'s> = AuctionSelector;
@@ -32,7 +32,7 @@ impl Decision<AuctionState> for EchoDecision {
 		_selectors: &[Self::TSelector<'s>],
 	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
 		DecisionResult::Accept {
-			output: true,
+			output: (),
 			events: [self.input.clone()],
 		}
 	}
@@ -103,7 +103,7 @@ async fn execute_retries_on_conflict_and_converges_with_fresh_context() {
 	};
 	let result = evaluate_event_async(&decision, &mut store).await;
 
-	assert!(result.unwrap().unwrap());
+	assert_eq!(result.unwrap().unwrap(), ());
 	assert_eq!(store.events().len(), 2);
 }
 

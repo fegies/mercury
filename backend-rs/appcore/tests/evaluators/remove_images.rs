@@ -33,13 +33,12 @@ fn remove_images_open_auction_returns_true() {
 		image_ids: vec![image_ids[0]],
 	});
 
-	let DecisionResult::Accept { output, .. } = evaluator
+	let DecisionResult::Accept { .. } = evaluator
 		.decide(fold_rows(&[row(&base_event, 1), row(&added_event, 2)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]

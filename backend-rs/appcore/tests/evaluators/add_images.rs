@@ -21,13 +21,12 @@ fn add_images_open_auction_returns_true() {
 	let base_event = auction_created(auction_id);
 	let evaluator = AddImages::new(images_event(auction_id));
 
-	let DecisionResult::Accept { output, .. } =
+	let DecisionResult::Accept { .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]

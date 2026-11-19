@@ -18,13 +18,12 @@ fn update_open_auction_returns_true() {
 		..Default::default()
 	});
 
-	let DecisionResult::Accept { output, .. } =
+	let DecisionResult::Accept { .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]
@@ -69,13 +68,12 @@ fn update_closed_auction_publish_only_succeeds() {
 	};
 	let evaluator = UpdateAuction::new(input.clone());
 
-	let DecisionResult::Accept { output, events } =
+	let DecisionResult::Accept { events, .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1), row(&closed_event, 2)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 	let events: Vec<_> = events.into_iter().collect();
 	assert_eq!(events.len(), 1);
 	assert_eq!(events[0].is_published, Some(false));
@@ -101,13 +99,12 @@ fn update_closed_auction_republish_succeeds() {
 		..Default::default()
 	});
 
-	let DecisionResult::Accept { output, .. } =
+	let DecisionResult::Accept { .. } =
 		evaluator.decide(fold_rows(&[row(&base_event, 1), row(&closed_event, 2)]).unwrap(), &[])
 	else {
 		panic!("expected accept");
 	};
 
-	assert!(output);
 }
 
 #[test]

@@ -1,4 +1,6 @@
 mod scalar_extraction;
+pub mod schema;
+pub use schema::{TABLE_NAME, create_schema};
 
 use std::{error::Error, fmt::Display, pin::pin};
 
@@ -9,7 +11,7 @@ use tokio_postgres::{
     binary_copy::BinaryCopyInWriter,
     types::{Json, ToSql, Type},
 };
-use wellspring::{CommitLease, Event, EventSelector, EventStore};
+use wellspring::{CommitLease, CommitResult, Event, EventSelector, EventStore};
 
 use std::fmt::Write;
 
@@ -19,11 +21,18 @@ pub struct PostgresStore {
     client: Client,
 }
 
+impl PostgresStore {
+    pub fn new(client: Client) -> Self {
+        Self { client }
+    }
+}
+
 #[derive(Debug)]
 pub enum PostgresStoreErr {
     PostgresError(tokio_postgres::Error),
     SerializationError(Box<dyn Error>),
     ResponseNotOneRow,
+    InvalidPayload(String),
 }
 
 impl Error for PostgresStoreErr {}
@@ -36,6 +45,9 @@ impl Display for PostgresStoreErr {
             }
             PostgresStoreErr::ResponseNotOneRow => {
                 write!(f, "Check result was not exactly one row")
+            }
+            PostgresStoreErr::InvalidPayload(message) => {
+                write!(f, "{message}")
             }
         }
     }
@@ -136,6 +148,15 @@ where
         events: impl IntoIterator<Item: Event>,
     ) -> Result<wellspring::CommitResult, Self::Err> {
         let events: Vec<_> = events.into_iter().collect();
+        if events.is_empty() {
+            return Ok(CommitResult::Committed);
+        }
+
+        for event in &events {
+            let payload = serde_json::to_value(event)
+                .map_err(|error| SerializationError(Box::new(error)))?;
+            validate_payload(event.event_type(), &payload)?;
+        }
 
         let lock_keys = extract_lock_keys(
             self.selectors
@@ -155,16 +176,17 @@ where
 
         let check_result =
             with_boundary_predicate(self.selectors, async |predicate, mut params| {
+                let placeholder = params.len() + 1;
+                params.push((&self.sequence_id, Type::INT8));
+
                 let statement = format!(
                     "SELECT NOT EXISTS (
          			SELECT 1 FROM app_events
          			WHERE ({}) AND sequence_id > ${}
          		)",
                     predicate,
-                    self.selectors.len() + 1,
+                    placeholder,
                 );
-
-                params.push((&self.sequence_id, Type::INT8));
 
                 let mut rows = pin!(transaction.query_typed_raw(&statement, params).await?);
 
@@ -193,7 +215,7 @@ where
         let writer = transaction
             .copy_in("COPY app_events (event_type, payload) FROM STDIN (FORMAT BINARY)")
             .await?;
-        let mut writer = pin!(BinaryCopyInWriter::new(writer, &[Type::TEXT, Type::JSON]));
+        let mut writer = pin!(BinaryCopyInWriter::new(writer, &[Type::TEXT, Type::JSONB]));
 
         for event in events {
             writer
@@ -232,6 +254,31 @@ impl serde::Serialize for Wrapper<'_> {
     }
 }
 
+fn validate_payload(
+	event_type: &str,
+	payload: &serde_json::Value,
+) -> Result<(), PostgresStoreErr> {
+	let Some(properties) = payload.as_object() else {
+		return Err(PostgresStoreErr::InvalidPayload(format!(
+			"Event {event_type} must serialize to a JSON object."
+		)));
+	};
+
+	let has_scalar = properties.values().any(|value| {
+		matches!(
+			value,
+			serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Bool(_)
+		)
+	});
+	if !has_scalar {
+		return Err(PostgresStoreErr::InvalidPayload(format!(
+			"Event {event_type} must carry at least one top-level scalar property."
+		)));
+	}
+
+	Ok(())
+}
+
 async fn with_boundary_predicate<'a, T, TF>(selectors: &[impl EventSelector], cb: TF) -> T
 where
     TF: for<'i> AsyncFnOnce(String, Vec<(&'i dyn ToSql, Type)>) -> T,
@@ -252,7 +299,12 @@ where
 
 	let params: Vec<_> = params
 		.iter()
-		.flat_map(|(t, c)| [(t as &dyn ToSql, Type::TEXT_ARRAY), (c as &dyn ToSql, Type::JSON)])
+		.flat_map(|(t, c)| {
+			[
+				(t as &dyn ToSql, Type::TEXT_ARRAY),
+				(c as &dyn ToSql, Type::JSONB),
+			]
+		})
 		.collect();
 
 	if selectors.is_empty() {

@@ -15,6 +15,7 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 wellspring = { path = "wellspring" }
+appcore = { path = "appcore" }
 erased-serde = {version = "0.4"}
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

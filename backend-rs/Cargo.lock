@@ -1096,16 +1096,12 @@ dependencies = [
 name = "wellspring-store-postgres"
 version = "0.1.0"
 dependencies = [
- "appcore",
  "erased-serde",
  "futures-util",
- "rust_decimal",
  "serde",
  "serde_json",
  "time",
- "tokio",
  "tokio-postgres",
- "uuid",
  "wellspring",
  "xxhash-rust",
 ]

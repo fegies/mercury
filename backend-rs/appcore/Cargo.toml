@@ -9,7 +9,11 @@ workspace = true
 [dependencies]
 wellspring = { workspace = true }
 serde = { workspace = true }
+erased-serde = { workspace = true }
 serde_json = { workspace = true }
-time = { workspace = true }
-uuid = { workspace = true }
+time = { workspace = true, features = ["macros", "serde-well-known"] }
+uuid = { workspace = true, features = ["v4", "serde"] }
 rust_decimal = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }

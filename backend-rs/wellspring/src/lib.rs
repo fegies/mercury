@@ -43,6 +43,48 @@ where
 	}
 }
 
+/// Caller-chosen output wrapper for decisions committing up to three event types;
+/// serializes transparently so event payloads and dimensions stay flat.
+#[derive(Debug)]
+pub enum Either3<A, B, C> {
+	A(A),
+	B(B),
+	C(C),
+}
+
+impl<A, B, C> Event for Either3<A, B, C>
+where
+	A: Event,
+	B: Event,
+	C: Event,
+{
+	fn event_type(&self) -> &'static str {
+		match self {
+			Self::A(event) => event.event_type(),
+			Self::B(event) => event.event_type(),
+			Self::C(event) => event.event_type(),
+		}
+	}
+}
+
+impl<A, B, C> serde::Serialize for Either3<A, B, C>
+where
+	A: Event,
+	B: Event,
+	C: Event,
+{
+	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+	where
+		S: serde::Serializer,
+	{
+		match self {
+			Self::A(event) => event.serialize(serializer),
+			Self::B(event) => event.serialize(serializer),
+			Self::C(event) => event.serialize(serializer),
+		}
+	}
+}
+
 pub trait Aggregate {
     type Error: Error + 'static;
 
@@ -74,6 +116,12 @@ pub trait Decision<TContext>: Sized {
     type TSelector<'s>: EventSelector
     where
         Self: 's;
+    type TNewEvents<'s>: IntoIterator<Item = Self::TNewEvent>
+    where
+        Self: 's;
+    type TSelectors<'s>: IntoIterator<Item = Self::TSelector<'s>>
+    where
+        Self: 's;
 
     fn initial_selector<'s>(&'s self) -> impl IntoIterator<Item = Self::TSelector<'s>> {
         []
@@ -83,12 +131,7 @@ pub trait Decision<TContext>: Sized {
         &'s self,
         context: TContext,
         selectors: &[Self::TSelector<'s>],
-    ) -> DecisionResult<
-        Self::Output,
-        impl IntoIterator<Item = Self::TNewEvent> + 's,
-        Self::TErr,
-        impl IntoIterator<Item = Self::TSelector<'s>> + 's,
-    >;
+    ) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>>;
 }
 
 #[derive(Debug)]

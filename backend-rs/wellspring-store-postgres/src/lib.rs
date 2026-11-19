@@ -84,11 +84,11 @@ impl EventStore for PostgresStore {
         let client = &mut self.client;
 
         let rows = with_boundary_predicate(selectors, async |predicate, predicate_params| {
-            let statement = format!(
-                "SELECT sequence_id, insertion_time, event_type, payload
+			let statement = format!(
+				"SELECT sequence_id, insertion_time, event_type, payload::text
 			        FROM app_events WHERE {} ORDER BY sequence_id ASC",
-                predicate
-            );
+				predicate
+			);
 
             client
                 .query_typed_raw(&statement, predicate_params.iter().cloned())
@@ -198,16 +198,17 @@ where
         for event in events {
             writer
                 .as_mut()
-                .write_raw([
-                    &event.event_type() as &dyn ToSql,
-                    &Json(Wrapper { inner: &event }),
-                ])
+				.write_raw([
+					&event.event_type() as &dyn ToSql,
+					&Json(Wrapper { inner: &event }),
+				])
                 .await?;
         }
 
-        writer.finish().await?;
+		writer.finish().await?;
+		transaction.commit().await?;
 
-        Ok(wellspring::CommitResult::Commited)
+		Ok(wellspring::CommitResult::Committed)
     }
 }
 
@@ -249,12 +250,16 @@ where
 
     let n = params.len();
 
-    let params: Vec<_> = params
-        .iter()
-        .flat_map(|(t, c)| [(t as &dyn ToSql, Type::TEXT_ARRAY), (c, Type::JSON)])
-        .collect();
+	let params: Vec<_> = params
+		.iter()
+		.flat_map(|(t, c)| [(t as &dyn ToSql, Type::TEXT_ARRAY), (c as &dyn ToSql, Type::JSON)])
+		.collect();
 
-    let mut predicate = String::new();
+	if selectors.is_empty() {
+		return cb("FALSE".to_owned(), params).await;
+	}
+
+	let mut predicate = String::new();
     for i in 1..=n {
         if i > 1 {
             predicate.push_str(" OR ");

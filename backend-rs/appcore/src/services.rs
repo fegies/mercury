@@ -6,9 +6,8 @@ use wellspring::EventStore;
 
 use crate::config::AuctionConfig;
 use crate::evaluators::bid_pricing;
-use crate::selectors::{AuctionSelector, OidIdentitySelector, TypesSelector, UserSelector};
-use crate::state::{AuctionIds, AuctionState, UserState};
-use crate::AUCTION_CREATED;
+use crate::selectors::{AuctionSelector, OidIdentitySelector, UserSelector};
+use crate::state::{AuctionState, UserState};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuctionSummary {
@@ -45,15 +44,6 @@ impl<'a, S: EventStore> AuctionService<'a, S> {
 		Ok(state)
 	}
 
-	pub async fn get_all_auction_ids(&mut self) -> Result<Vec<Uuid>, S::Err> {
-		let selectors = [TypesSelector::new(&[AUCTION_CREATED])];
-		let (ids, _lease) = self
-			.store
-			.query_context::<AuctionIds, _>(&selectors)
-			.await?;
-		Ok(ids.into_ids())
-	}
-
 	pub async fn get_auction_summary(
 		&mut self,
 		auction_id: Uuid,
@@ -64,20 +54,6 @@ impl<'a, S: EventStore> AuctionService<'a, S> {
 			return Ok(None);
 		}
 		Ok(Some(self.map_to_summary(&state, viewer_id)))
-	}
-
-	pub async fn list_auction_summaries(
-		&mut self,
-		viewer_id: Option<Uuid>,
-	) -> Result<Vec<AuctionSummary>, S::Err> {
-		let ids = self.get_all_auction_ids().await?;
-		let mut summaries = Vec::new();
-		for id in ids {
-			if let Some(summary) = self.get_auction_summary(id, viewer_id).await? {
-				summaries.push(summary);
-			}
-		}
-		Ok(summaries)
 	}
 
 	pub fn map_to_summary(&self, state: &AuctionState, viewer_id: Option<Uuid>) -> AuctionSummary {

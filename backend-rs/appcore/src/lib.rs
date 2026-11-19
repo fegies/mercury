@@ -13,5 +13,5 @@ pub use events::{
 	AUCTION_EVENT_TYPES, AUCTION_IMAGES_ADDED, AUCTION_IMAGES_REMOVED, AUCTION_UPDATED,
 	BID_PLACED, USER_CREATED, USER_EVENT_TYPES, USER_ROLE_CHANGED, USER_UPDATED,
 };
-pub use selectors::{AuctionSelector, OidIdentitySelector, TypesSelector, UserSelector};
-pub use state::{AuctionIds, AuctionState, UserState};
+pub use selectors::{AuctionSelector, OidIdentitySelector, UserSelector};
+pub use state::{AuctionState, UserState};

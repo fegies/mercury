@@ -1,5 +1,4 @@
 use serde::Serialize;
-use serde::ser::SerializeMap;
 use uuid::Uuid;
 
 use crate::events::{
@@ -23,20 +22,6 @@ struct UserDimensions {
 struct OidIdentityDimensions {
 	oid_iss: String,
 	oid_sub: String,
-}
-
-#[derive(Clone)]
-struct NoDimensions {}
-
-impl Serialize for NoDimensions {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: serde::Serializer,
-	{
-		// An empty object, not a unit: `payload @> '{}'` matches every object,
-		// while a unit serializes to null and matches nothing.
-		serializer.serialize_map(Some(0))?.end()
-	}
 }
 
 #[derive(Clone)]
@@ -126,26 +111,5 @@ impl wellspring::EventSelector for OidIdentitySelector {
 
 	fn dimensions(&self) -> &dyn erased_serde::Serialize {
 		&self.dimensions
-	}
-}
-
-#[derive(Clone)]
-pub struct TypesSelector {
-	event_types: &'static [&'static str],
-}
-
-impl TypesSelector {
-	pub fn new(event_types: &'static [&'static str]) -> Self {
-		Self { event_types }
-	}
-}
-
-impl wellspring::EventSelector for TypesSelector {
-	fn event_types(&self) -> &[&str] {
-		self.event_types
-	}
-
-	fn dimensions(&self) -> &dyn erased_serde::Serialize {
-		&NoDimensions {}
 	}
 }

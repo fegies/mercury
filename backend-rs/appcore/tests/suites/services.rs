@@ -297,32 +297,6 @@ async fn get_auction_state_ignores_events_for_other_auctions() {
 }
 
 #[tokio::test]
-async fn get_all_auction_ids_returns_distinct_ids() {
-	let id1 = Uuid::new_v4();
-	let id2 = Uuid::new_v4();
-	let created1 = created_event(id1, None);
-	let created2 = created_event(id2, None);
-	let updated1 = AuctionUpdated {
-		auction_id: id1,
-		title: Some("Updated".into()),
-		..Default::default()
-	};
-	let mut store = InMemoryEventStore::new();
-	store.seed([
-		StoredRow::new(&created1, 1),
-		StoredRow::new(&created2, 2),
-		StoredRow::new(&updated1, 3),
-	]);
-	let mut service = AuctionService::new(&mut store, AuctionConfig::default());
-
-	let ids = service.get_all_auction_ids().await.unwrap();
-
-	assert_eq!(ids.len(), 2);
-	assert!(ids.contains(&id1));
-	assert!(ids.contains(&id2));
-}
-
-#[tokio::test]
 async fn get_auction_summary_returns_null_for_unknown_id() {
 	let mut store = InMemoryEventStore::new();
 	let mut service = AuctionService::new(&mut store, AuctionConfig::default());
@@ -388,22 +362,6 @@ async fn get_auction_summary_returns_correct_summary() {
 	assert_eq!(summary.image_urls[0], format!("/api/auctions/{auction_id}/images/{image_id}"));
 	assert!(!summary.is_closed);
 	assert_eq!(summary.current_bid, None);
-}
-
-#[tokio::test]
-async fn list_auction_summaries_returns_all() {
-	let id1 = Uuid::new_v4();
-	let id2 = Uuid::new_v4();
-	let mut store = InMemoryEventStore::new();
-	store.seed([
-		StoredRow::new(&created_event(id1, None), 1),
-		StoredRow::new(&created_event(id2, None), 2),
-	]);
-	let mut service = AuctionService::new(&mut store, AuctionConfig::default());
-
-	let summaries = service.list_auction_summaries(None).await.unwrap();
-
-	assert_eq!(summaries.len(), 2);
 }
 
 #[tokio::test]

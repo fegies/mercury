@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use wellspring::{CommitLease, CommitResult, EventStore};
 
-use appcore::{AuctionState, AuctionSelector, TypesSelector, AUCTION_EVENT_TYPES};
+use appcore::{AuctionState, AuctionSelector, AUCTION_EVENT_TYPES};
 
 use crate::infrastructure::{InMemoryEventStore, StoredRow, auction_created};
 
@@ -155,7 +155,7 @@ async fn append_validates_payloads() {
 	}
 
 	let mut store = InMemoryEventStore::new();
-	let selectors = [TypesSelector::new(appcore::AUCTION_EVENT_TYPES)];
+	let selectors = [AuctionSelector::new(Uuid::new_v4(), AUCTION_EVENT_TYPES)];
 
 	let (_, lease) = store
 		.query_context::<AuctionState, _>(&selectors)

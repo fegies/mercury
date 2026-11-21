@@ -2,9 +2,8 @@ use tokio_postgres::Client;
 
 use crate::PostgresStoreErr;
 
-/// Port of `EventStoreSchema`: table shape, indexes, and identity defaults are
-/// identical to the C# implementation. The `assert_true` helper is not ported —
-/// the Rust store reads the boundary check's boolean directly.
+/// The C# `assert_true` helper is not ported: the Rust store reads the boundary
+/// check's boolean directly.
 pub const TABLE_NAME: &str = "app_events";
 
 pub async fn create_schema(client: &Client) -> Result<(), PostgresStoreErr> {

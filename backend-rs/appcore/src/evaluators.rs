@@ -32,9 +32,6 @@ pub type AuctionDecisionResult<D> = DecisionResult<
 	[AuctionSelector; 1],
 >;
 
-/// The common shape of every auction decision: one emitted event, an
-/// `InvariantViolation` rejection, an `AuctionState` context and an
-/// `AuctionSelector`-typed boundary.
 pub trait AuctionDecision: Sized + 'static {
 	type TEvent: Event;
 	type Output;
@@ -49,10 +46,6 @@ pub trait AuctionDecision: Sized + 'static {
 	fn decide(&self, state: AuctionState, selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self>;
 }
 
-/// Bridges an `AuctionDecision` into the general `Decision` machinery. A blanket
-/// impl is forbidden by the orphan rule (the shim is the local type that covers D),
-/// so the shim is applied explicitly — either through `evaluate_auction` or by
-/// constructing it directly.
 pub struct AuctionShim<D: AuctionDecision>(D);
 
 impl<D: AuctionDecision> From<D> for AuctionShim<D> {
@@ -82,7 +75,6 @@ impl<D: AuctionDecision> Decision<AuctionState> for AuctionShim<D> {
 	}
 }
 
-/// Evaluates an auction decision through the general handler.
 pub async fn evaluate_auction<D: AuctionDecision>(
 	decision: D,
 	store: &mut impl EventStore,

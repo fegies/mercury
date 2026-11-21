@@ -10,8 +10,6 @@ pub mod cancel_auction;
 pub mod place_bid;
 pub mod provision_user;
 
-/// Builds a row for synchronous evaluator tests, the equivalent of
-/// `EventSerializer.Serialize(e) with { SequenceId = n }`.
 pub fn row(event: &impl wellspring::Event, sequence_id: i64) -> crate::infrastructure::StoredRow {
 	crate::infrastructure::StoredRow::new(event, sequence_id)
 }

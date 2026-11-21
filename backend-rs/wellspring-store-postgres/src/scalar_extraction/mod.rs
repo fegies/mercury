@@ -10,10 +10,6 @@ use crate::scalar_extraction::nop_serializer::NopSerializer;
 
 /// Advisory-lock key extraction, the Rust equivalent of `StableHash` in DbEventStore.
 ///
-/// Only top-level scalar values contribute keys (C# `EventPayload` parity): struct fields
-/// and map entries hash as `property | 0x1f | value`; arrays, nested values and nulls are
-/// skipped entirely.
-///
 /// The hash scheme diverges from the C# implementation (XXH3 over UTF-8 instead of SHA1
 /// over UTF-16LE): advisory locks therefore never collide across writer implementations,
 /// so only one writer implementation may be live against a database at a time.

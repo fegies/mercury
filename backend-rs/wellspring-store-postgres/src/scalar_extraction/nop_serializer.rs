@@ -2,8 +2,7 @@
 
 use crate::scalar_extraction::ExtractorErr;
 
-/// A serializer that does nothing, but _does_ implement all serde traits
-/// useful for when you want to skip over certain field types without erroring
+/// A serializer that skips over every value without erroring.
 pub(super) struct NopSerializer;
 
 impl serde::ser::SerializeSeq for NopSerializer {

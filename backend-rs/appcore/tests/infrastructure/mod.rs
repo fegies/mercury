@@ -189,8 +189,6 @@ impl<TS: EventSelector> CommitLease for InMemoryLease<'_, TS> {
 	}
 }
 
-/// Folds rows directly into an aggregate state, the equivalent of `TestContext.From`
-/// plus a fold, for synchronous evaluator tests.
 pub fn fold_rows<TA: Aggregate>(rows: &[StoredRow]) -> Result<TA, TA::Error> {
 	let mut state = TA::seed();
 	for row in rows {
@@ -267,7 +265,6 @@ fn scalar_text(value: &serde_json::Value) -> Option<String> {
 	}
 }
 
-/// Two-decimal money literal, the stand-in for C# `10.00m` etc.
 pub fn dec(cents: i64) -> rust_decimal::Decimal {
 	rust_decimal::Decimal::new(cents, 2)
 }

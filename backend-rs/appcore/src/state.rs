@@ -59,7 +59,6 @@ impl AuctionState {
 		}
 	}
 
-	/// The highest maximum placed by a single bidder, or None if that bidder has never bid.
 	pub fn max_of_bidder(&self, bidder_id: Uuid) -> Option<Decimal> {
 		self.bids.get(&bidder_id).copied()
 	}
@@ -98,7 +97,6 @@ impl AuctionState {
 			})
 			.or_insert(amount);
 
-		// Raising the current highest bidder: only their max changes; ranks and price are unchanged.
 		if self.highest_bidder_id == Some(bidder_id) {
 			if amount > self.highest_max {
 				self.highest_max = amount;

@@ -82,7 +82,7 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 
 ### General
 
-- No comments unless explicitly asked
+- **Comments are exceptional.** Only add a comment where it describes a safety invariant or something genuinely non-obvious (magic constants, divergences from a reference implementation, subtle algorithm invariants). Never restate what the code already says. Reasons for an implementation choice belong in the commit message; behaviour is read from the code.
 - Prefer editing existing files over creating new ones
 - Follow existing patterns — look at neighboring files before writing new code
 - Never commit secrets, keys, or credentials

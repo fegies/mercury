@@ -1,6 +1,5 @@
 use rust_decimal::Decimal;
 
-/// Auction domain settings.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AuctionConfig {
 	/// The minimum amount a new maximum bid must exceed the second-highest maximum by.

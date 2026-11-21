@@ -1,0 +1,177 @@
+use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::header::{self, HeaderName};
+use axum::http::request::Parts;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use tower_sessions::Session;
+use uuid::Uuid;
+
+use crate::config::AppConfig;
+use crate::error::WebshellError;
+use crate::forwarded::resolve_forwarded;
+use crate::oidc;
+use crate::session;
+use crate::state::AppState;
+
+pub const ADMIN_ROLE: &str = "Admin";
+
+const X_FORWARDED_FOR: HeaderName = HeaderName::from_static("x-forwarded-for");
+const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto");
+const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
+
+pub fn redirect_to(location: impl Into<String>) -> Response {
+    (
+        [(header::LOCATION, location.into())],
+        StatusCode::FOUND,
+    )
+        .into_response()
+}
+
+// Mirrors the C# Url.IsLocalUrl check the /api/login handler applies to
+// return_to: a relative root path only, no protocol-relative or
+// backslash-prefixed forms that browsers treat as external.
+pub fn is_local_url(value: &str) -> bool {
+    value.starts_with('/') && !value.starts_with("//") && !value.contains('\\')
+}
+
+fn peer_ip(parts: &Parts) -> IpAddr {
+    parts
+        .extensions
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|connect_info| connect_info.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+}
+
+fn header_str<'a>(parts: &'a Parts, name: &HeaderName) -> Option<&'a str> {
+    parts.headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+pub fn forwarded_base_url(parts: &Parts, config: &AppConfig) -> String {
+    let forwarded = resolve_forwarded(
+        header_str(parts, &X_FORWARDED_FOR),
+        header_str(parts, &X_FORWARDED_PROTO),
+        header_str(parts, &X_FORWARDED_HOST),
+        peer_ip(parts),
+        "http",
+        header_str(parts, &header::HOST).unwrap_or("localhost"),
+        &config.trusted_proxies,
+    );
+    format!("{}://{}", forwarded.scheme, forwarded.host)
+}
+
+pub async fn challenge(
+    session: &Session,
+    parts: &Parts,
+    state: &AppState,
+) -> Result<Response, WebshellError> {
+    let return_to = parts
+        .uri
+        .path_and_query()
+        .map(|path_and_query| path_and_query.as_str().to_owned())
+        .unwrap_or_else(|| parts.uri.path().to_owned());
+
+    session::stamp_absolute_expiry(session).await?;
+
+    let (authorize_url, csrf, nonce) =
+        oidc::build_authorize_url(&state.oidc, &forwarded_base_url(parts, &state.config))?;
+    session::insert(session, session::CSRF_KEY, csrf.secret()).await?;
+    session::insert(session, session::NONCE_KEY, nonce.secret()).await?;
+    session::insert(session, session::RETURN_TO_KEY, return_to).await?;
+
+    Ok(redirect_to(authorize_url.as_str()))
+}
+
+pub async fn session_roles(session: &Session) -> Vec<String> {
+    session
+        .get::<Vec<String>>(session::ROLES_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+pub fn is_admin(roles: &[String]) -> bool {
+    roles.iter().any(|role| role == ADMIN_ROLE)
+}
+
+// Binds the signed-in user's local id from the session. An anonymous request
+// is challenged (the C# fallback policy); a malformed id surfaces as 403
+// like the C# FromCurrentUser binder.
+pub struct CurrentUser(pub Uuid);
+
+impl FromRequestParts<AppState> for CurrentUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(|(status, message)| (status, message).into_response())?;
+        let local_userid = match session.get::<Uuid>(session::LOCAL_USERID_KEY).await {
+            // A malformed id mirrors the C# Guid.TryParse failure (403);
+            // session store faults surface on save, not on this read.
+            Ok(Some(local_userid)) => Some(local_userid),
+            Ok(None) => None,
+            Err(_) => return Err(WebshellError::Forbid(None).into_response()),
+        };
+        match local_userid {
+            Some(local_userid) => Ok(Self(local_userid)),
+            None => Err(match challenge(&session, parts, state).await {
+                Ok(response) => response,
+                Err(error) => error.into_response(),
+            }),
+        }
+    }
+}
+
+// C# IsAdmin policy: the session must carry the local "Admin" role stamp,
+// which only the provisioning flow can produce.
+pub struct AdminUser(pub Uuid);
+
+impl FromRequestParts<AppState> for AdminUser {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let current = CurrentUser::from_request_parts(parts, state).await?;
+        let session = Session::from_request_parts(parts, state)
+            .await
+            .map_err(|(status, message)| (status, message).into_response())?;
+        if is_admin(&session_roles(&session).await) {
+            Ok(Self(current.0))
+        } else {
+            Err(WebshellError::Forbid(None).into_response())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_urls_are_accepted() {
+        for value in ["/", "/auctions", "/auctions/1?sort=desc", "/signedout"] {
+            assert!(is_local_url(value), "{value}");
+        }
+    }
+
+    #[test]
+    fn foreign_urls_are_rejected() {
+        for value in [
+            "https://evil.example",
+            "//evil.example",
+            "/\\evil.example",
+            "auctions",
+            "",
+            "ftp://example.com",
+        ] {
+            assert!(!is_local_url(value), "{value}");
+        }
+    }
+}

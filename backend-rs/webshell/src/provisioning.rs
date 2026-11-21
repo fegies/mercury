@@ -29,7 +29,7 @@ pub trait UserProvisioner: Send + Sync {
 
 const ROLE_ADMIN: &str = "role.admin";
 const ROLE_ADMIN_VALUE: &str = "Admin";
-const ZITADEL_ROLES_CLAIM: &str = "urn:zitadel:iam:org:project:roles";
+pub const ZITADEL_ROLES_CLAIM: &str = "urn:zitadel:iam:org:project:roles";
 
 // sub/name/email are mandated by the OIDC layer; a missing claim means the
 // claim snapshot was built wrong, which the C# provisioner surfaces as an

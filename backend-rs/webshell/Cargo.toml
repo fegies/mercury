@@ -8,15 +8,24 @@ workspace = true
 
 [dependencies]
 appcore = { workspace = true }
+wellspring = { workspace = true }
+wellspring-store-postgres = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+deadpool-postgres = { workspace = true }
+openidconnect = { workspace = true }
 reqwest = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+time = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "fs"] }
 tokio-postgres = { workspace = true }
+tower-sessions = { workspace = true }
+tower-sessions-cookie-store = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-uuid = { workspace = true, features = ["v4"] }
+utoipa = { workspace = true }
+uuid = { workspace = true, features = ["v4", "serde"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

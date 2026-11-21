@@ -2079,6 +2079,7 @@ dependencies = [
  "serde_json",
  "time",
  "tokio-postgres",
+ "uuid",
  "wellspring",
  "xxhash-rust",
 ]

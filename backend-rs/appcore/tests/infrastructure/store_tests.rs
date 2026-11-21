@@ -2,9 +2,9 @@ use uuid::Uuid;
 
 use wellspring::{Aggregate, CommitLease, CommitResult, EventSelector, EventStore};
 
-use appcore::{AuctionState, AuctionSelector, AUCTION_EVENT_TYPES};
+use appcore::{AuctionState, AuctionSelector, AUCTION_CREATED, AUCTION_EVENT_TYPES};
 
-use crate::infrastructure::{InMemoryEventStore, StoredRow, auction_created};
+use crate::infrastructure::{InMemoryEventStore, StoredRow, auction_created, user_created};
 
 #[tokio::test]
 async fn read_filters_by_types_and_constraints() {
@@ -191,4 +191,69 @@ async fn append_validates_payloads() {
 	let result = lease.commit_events(&events).await;
 
 	assert!(result.is_err());
+}
+
+#[test]
+fn auction_ids_dedup_first_occurrence_in_sequence_order() {
+	let auction_x = Uuid::new_v4();
+	let auction_y = Uuid::new_v4();
+	let mut store = InMemoryEventStore::new();
+	store.seed([
+		StoredRow::new(&auction_created(auction_y), 3),
+		StoredRow::new(&user_created(Uuid::new_v4(), "iss", "sub", "n", None, None, None), 4),
+		StoredRow::new(&auction_created(auction_x), 1),
+		StoredRow::new(&auction_created(auction_y), 2),
+		StoredRow::new(&auction_created(auction_x), 5),
+	]);
+
+	assert_eq!(store.auction_ids(10), [auction_x, auction_y]);
+}
+
+#[test]
+fn auction_ids_skip_malformed_rows() {
+	let auction_x = Uuid::new_v4();
+	let mut store = InMemoryEventStore::new();
+	store.seed([
+		StoredRow {
+			sequence_id: 1,
+			event_type: AUCTION_CREATED.to_string(),
+			payload: "not json".to_string(),
+		},
+		StoredRow::new(&auction_created(auction_x), 2),
+		StoredRow {
+			sequence_id: 3,
+			event_type: AUCTION_CREATED.to_string(),
+			payload: serde_json::json!({ "auctionId": "not-a-uuid" }).to_string(),
+		},
+		StoredRow {
+			sequence_id: 4,
+			event_type: AUCTION_CREATED.to_string(),
+			payload: serde_json::json!({ "title": "no id field" }).to_string(),
+		},
+	]);
+
+	assert_eq!(store.auction_ids(10), [auction_x]);
+}
+
+#[test]
+fn auction_ids_respects_limit() {
+	let auction_x = Uuid::new_v4();
+	let auction_y = Uuid::new_v4();
+	let mut store = InMemoryEventStore::new();
+	store.seed([
+		StoredRow::new(&auction_created(auction_x), 1),
+		StoredRow::new(&auction_created(auction_y), 2),
+		StoredRow::new(&auction_created(auction_x), 3),
+	]);
+
+	assert!(store.auction_ids(0).is_empty());
+	assert_eq!(store.auction_ids(1), [auction_x]);
+	assert_eq!(store.auction_ids(10), [auction_x, auction_y]);
+}
+
+#[test]
+fn auction_ids_empty_store_yields_empty() {
+	let store = InMemoryEventStore::new();
+
+	assert!(store.auction_ids(10).is_empty());
 }

@@ -1,9 +1,9 @@
 use uuid::Uuid;
 
-use wellspring::{Decision, DecisionResult};
+use wellspring::DecisionResult;
 
 use appcore::config::AuctionConfig;
-use appcore::evaluators::CloseAuction;
+use appcore::evaluators::{AuctionDecision, CloseAuction};
 use appcore::{AuctionCloseReason, AuctionClosed};
 
 use crate::infrastructure::{auction_created, closed, dec, fold_rows};

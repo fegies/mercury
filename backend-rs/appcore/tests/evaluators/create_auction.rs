@@ -1,8 +1,8 @@
 use uuid::Uuid;
 
-use wellspring::{Decision, DecisionResult};
+use wellspring::DecisionResult;
 
-use appcore::evaluators::CreateAuction;
+use appcore::evaluators::{AuctionDecision, CreateAuction};
 use appcore::AuctionCreated;
 
 use crate::infrastructure::{auction_created, days_from_now, dec, fold_rows, test_now};

@@ -468,14 +468,14 @@ async fn execute_repeated_login_converges_to_single_user_without_new_events() {
 	let mut store = InMemoryEventStore::new();
 
 	let first = evaluate_event_async(
-		&ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
+		ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
 		&mut store,
 	)
 	.await
 	.unwrap()
 	.unwrap();
 	let second = evaluate_event_async(
-		&ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
+		ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
 		&mut store,
 	)
 	.await
@@ -491,7 +491,7 @@ async fn execute_changed_profile_appends_user_updated_and_replays_to_same_state(
 	let mut store = InMemoryEventStore::new();
 
 	let first = evaluate_event_async(
-		&ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
+		ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
 		&mut store,
 	)
 	.await
@@ -506,7 +506,7 @@ async fn execute_changed_profile_appends_user_updated_and_replays_to_same_state(
 	assert_eq!(first.user_id, hint);
 
 	let result = evaluate_event_async(
-		&ProvisionUser::new(provision_input(
+		ProvisionUser::new(provision_input(
 			Some(hint),
 			"sub-1",
 			"Jane Smith",
@@ -547,7 +547,7 @@ async fn execute_concurrent_first_login_retries_conflict_and_adopts_winner() {
 	));
 
 	let result = evaluate_event_async(
-		&ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
+		ProvisionUser::new(provision_input(None, "sub-1", "Jane Doe", Some("jane@example.org"), None)),
 		&mut store,
 	)
 	.await

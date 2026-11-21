@@ -146,12 +146,12 @@ impl<E: Error + 'static> From<E> for EvalError {
     }
 }
 
-pub async fn evaluate_event_async<TR, TErr, TD, TAgg>(
-    decision: &TD,
+pub async fn evaluate_event_async<TD, TAgg>(
+    decision: TD,
     store: &mut impl EventStore,
-) -> Result<Result<TR, TErr>, EvalError>
+) -> Result<Result<TD::Output, TD::TErr>, EvalError>
 where
-    TD: Decision<TAgg, Output = TR, TErr = TErr>,
+    TD: Decision<TAgg>,
     TAgg: Aggregate,
 {
     let mut selectors: Vec<_> = decision.initial_selector().into_iter().collect();

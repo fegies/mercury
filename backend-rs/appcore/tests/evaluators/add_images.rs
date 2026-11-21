@@ -1,8 +1,8 @@
 use uuid::Uuid;
 
-use wellspring::{Decision, DecisionResult};
+use wellspring::DecisionResult;
 
-use appcore::evaluators::AddImages;
+use appcore::evaluators::{AuctionDecision, AddImages};
 use appcore::{AuctionCloseReason, AuctionImagesAdded};
 
 use crate::infrastructure::{auction_created, closed, fold_rows};

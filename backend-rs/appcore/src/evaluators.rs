@@ -1,7 +1,9 @@
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use wellspring::{Decision, DecisionResult};
+use wellspring::{
+	Decision, DecisionResult, EvalError, Event, EventStore, evaluate_event_async,
+};
 
 use crate::config::AuctionConfig;
 use crate::events::{
@@ -22,6 +24,71 @@ impl core::fmt::Display for InvariantViolation {
 }
 
 impl core::error::Error for InvariantViolation {}
+
+pub type AuctionDecisionResult<D> = DecisionResult<
+	<D as AuctionDecision>::Output,
+	[<D as AuctionDecision>::TEvent; 1],
+	InvariantViolation,
+	[AuctionSelector; 1],
+>;
+
+/// The common shape of every auction decision: one emitted event, an
+/// `InvariantViolation` rejection, an `AuctionState` context and an
+/// `AuctionSelector`-typed boundary.
+pub trait AuctionDecision: Sized + 'static {
+	type TEvent: Event;
+	type Output;
+
+	/// The auction the input applies to; defaults `initial_selector`.
+	fn input_auction_id(&self) -> Uuid;
+
+	fn initial_selector(&self) -> AuctionSelector {
+		AuctionSelector::new(self.input_auction_id(), AUCTION_EVENT_TYPES)
+	}
+
+	fn decide(&self, state: AuctionState, selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self>;
+}
+
+/// Bridges an `AuctionDecision` into the general `Decision` machinery. A blanket
+/// impl is forbidden by the orphan rule (the shim is the local type that covers D),
+/// so the shim is applied explicitly — either through `evaluate_auction` or by
+/// constructing it directly.
+pub struct AuctionShim<D: AuctionDecision>(D);
+
+impl<D: AuctionDecision> From<D> for AuctionShim<D> {
+	fn from(decision: D) -> Self {
+		Self(decision)
+	}
+}
+
+impl<D: AuctionDecision> Decision<AuctionState> for AuctionShim<D> {
+	type Output = D::Output;
+	type TNewEvent = D::TEvent;
+	type TErr = InvariantViolation;
+	type TSelector<'s> = AuctionSelector;
+	type TNewEvents<'s> = [D::TEvent; 1];
+	type TSelectors<'s> = [AuctionSelector; 1];
+
+	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
+		[AuctionDecision::initial_selector(&self.0)]
+	}
+
+	fn decide<'s>(
+		&'s self,
+		context: AuctionState,
+		selectors: &[Self::TSelector<'s>],
+	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+		AuctionDecision::decide(&self.0, context, selectors)
+	}
+}
+
+/// Evaluates an auction decision through the general handler.
+pub async fn evaluate_auction<D: AuctionDecision>(
+	decision: D,
+	store: &mut impl EventStore,
+) -> Result<Result<D::Output, InvariantViolation>, EvalError> {
+	evaluate_event_async(AuctionShim::from(decision), store).await
+}
 
 /// Resolves the current highest bidder and the displayed current price from the
 /// top-two maxima. The price is the second-highest maximum plus the minimum increment,
@@ -67,28 +134,17 @@ impl CreateAuction {
 		Self { input, now }
 	}
 
-	fn selector(&self) -> AuctionSelector {
-		AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)
-	}
 }
 
-impl Decision<AuctionState> for CreateAuction {
+impl AuctionDecision for CreateAuction {
+	type TEvent = AuctionCreated;
 	type Output = Uuid;
-	type TNewEvent = AuctionCreated;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionCreated; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[self.selector()]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if self.input.title.is_empty() {
 			return DecisionResult::Reject(InvariantViolation(
 				"Title must be non-empty.".into(),
@@ -126,23 +182,15 @@ impl UpdateAuction {
 	}
 }
 
-impl Decision<AuctionState> for UpdateAuction {
+impl AuctionDecision for UpdateAuction {
+	type TEvent = AuctionUpdated;
 	type Output = ();
-	type TNewEvent = AuctionUpdated;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionUpdated; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -184,23 +232,15 @@ impl AddImages {
 	}
 }
 
-impl Decision<AuctionState> for AddImages {
+impl AuctionDecision for AddImages {
+	type TEvent = AuctionImagesAdded;
 	type Output = ();
-	type TNewEvent = AuctionImagesAdded;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionImagesAdded; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -231,23 +271,15 @@ impl RemoveImages {
 	}
 }
 
-impl Decision<AuctionState> for RemoveImages {
+impl AuctionDecision for RemoveImages {
+	type TEvent = AuctionImagesRemoved;
 	type Output = ();
-	type TNewEvent = AuctionImagesRemoved;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionImagesRemoved; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -281,23 +313,15 @@ impl ExtendAuctionClose {
 	}
 }
 
-impl Decision<AuctionState> for ExtendAuctionClose {
+impl AuctionDecision for ExtendAuctionClose {
+	type TEvent = AuctionCloseExtended;
 	type Output = ();
-	type TNewEvent = AuctionCloseExtended;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionCloseExtended; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -334,23 +358,15 @@ impl CloseAuction {
 	}
 }
 
-impl Decision<AuctionState> for CloseAuction {
+impl AuctionDecision for CloseAuction {
+	type TEvent = AuctionClosed;
 	type Output = ();
-	type TNewEvent = AuctionClosed;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionClosed; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -385,23 +401,15 @@ impl CancelAuction {
 	}
 }
 
-impl Decision<AuctionState> for CancelAuction {
+impl AuctionDecision for CancelAuction {
+	type TEvent = AuctionCancelled;
 	type Output = ();
-	type TNewEvent = AuctionCancelled;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionCancelled; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}
@@ -426,23 +434,15 @@ impl PlaceBid {
 	}
 }
 
-impl Decision<AuctionState> for PlaceBid {
+impl AuctionDecision for PlaceBid {
+	type TEvent = BidPlaced;
 	type Output = BidResult;
-	type TNewEvent = BidPlaced;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [BidPlaced; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		if state.auction_id == Uuid::nil() {
 			return DecisionResult::Reject(InvariantViolation("Auction does not exist.".into()));
 		}

@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use wellspring::{Decision, DecisionResult, evaluate_event_async};
 
-use appcore::evaluators::InvariantViolation;
+use appcore::evaluators::{AuctionDecision, AuctionDecisionResult, InvariantViolation, evaluate_auction};
 use appcore::{
 	AuctionCreated, AuctionClosed, AuctionCloseReason, AuctionState, AuctionSelector,
 	DecodeError, AUCTION_EVENT_TYPES, AUCTION_UPDATED,
@@ -14,23 +14,15 @@ struct EchoDecision {
 	input: AuctionClosed,
 }
 
-impl Decision<AuctionState> for EchoDecision {
+impl AuctionDecision for EchoDecision {
+	type TEvent = AuctionClosed;
 	type Output = ();
-	type TNewEvent = AuctionClosed;
-	type TErr = InvariantViolation;
-	type TSelector<'s> = AuctionSelector;
-	type TNewEvents<'s> = [AuctionClosed; 1];
-	type TSelectors<'s> = [AuctionSelector; 1];
 
-	fn initial_selector(&self) -> impl IntoIterator<Item = Self::TSelector<'_>> {
-		[AuctionSelector::new(self.input.auction_id, AUCTION_EVENT_TYPES)]
+	fn input_auction_id(&self) -> Uuid {
+		self.input.auction_id
 	}
 
-	fn decide<'s>(
-		&'s self,
-		_state: AuctionState,
-		_selectors: &[Self::TSelector<'s>],
-	) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
+	fn decide(&self, _state: AuctionState, _selectors: &[AuctionSelector]) -> AuctionDecisionResult<Self> {
 		DecisionResult::Accept {
 			output: (),
 			events: [self.input.clone()],
@@ -101,7 +93,7 @@ async fn execute_retries_on_conflict_and_converges_with_fresh_context() {
 	let decision = EchoDecision {
 		input: closed(auction_id, AuctionCloseReason::Manual),
 	};
-	let result = evaluate_event_async(&decision, &mut store).await;
+	let result = evaluate_auction(decision, &mut store).await;
 
 	assert_eq!(result.unwrap().unwrap(), ());
 	assert_eq!(store.events().len(), 2);
@@ -116,7 +108,7 @@ async fn execute_expands_scope_until_decision_completes() {
 	let decision = ExpandingDecision {
 		input: auction_created(auction_id),
 	};
-	let result = evaluate_event_async(&decision, &mut store).await;
+	let result = evaluate_event_async(decision, &mut store).await;
 
 	assert_eq!(result.unwrap().unwrap(), auction_id);
 	assert_eq!(store.events().len(), 2);

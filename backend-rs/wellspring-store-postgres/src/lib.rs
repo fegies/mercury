@@ -17,12 +17,12 @@ use std::fmt::Write;
 
 use crate::{PostgresStoreErr::SerializationError, scalar_extraction::extract_lock_keys};
 
-pub struct PostgresStore {
-    client: Client,
+pub struct PostgresStore<C> {
+    client: C,
 }
 
-impl PostgresStore {
-    pub fn new(client: Client) -> Self {
+impl<C> PostgresStore<C> {
+    pub fn new(client: C) -> Self {
         Self { client }
     }
 }
@@ -80,7 +80,10 @@ impl core::fmt::Debug for PostgresCommitLease<'_> {
     }
 }
 
-impl EventStore for PostgresStore {
+impl<C> EventStore for PostgresStore<C>
+where
+    C: std::ops::DerefMut<Target = Client>,
+{
     type Err = PostgresStoreErr;
 
     type CommitLease<'s>
@@ -101,7 +104,7 @@ impl EventStore for PostgresStore {
             });
         }
 
-        let client = &mut self.client;
+        let client = &mut *self.client;
 
         let rows = with_boundary_predicate(selectors, async |predicate, predicate_params| {
             let statement = format!(

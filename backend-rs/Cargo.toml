@@ -4,6 +4,7 @@ members = [
 	"wellspring",
 	"appcore",
 	"wellspring-store-postgres",
+	"webshell",
 ]
 
 [workspace.package]
@@ -15,6 +16,10 @@ unsafe_code = "forbid"
 
 [workspace.dependencies]
 wellspring = { path = "wellspring" }
+appcore = { path = "appcore" }
+axum = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 erased-serde = {version = "0.4"}
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

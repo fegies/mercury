@@ -1,0 +1,14 @@
+[package]
+name = "wellspring"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+erased-serde = { workspace = true }
+serde = { workspace = true }
+time = {workspace = true}
+
+[dev-dependencies]

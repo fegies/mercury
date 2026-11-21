@@ -17,7 +17,9 @@ unsafe_code = "forbid"
 [workspace.dependencies]
 wellspring = { path = "wellspring" }
 appcore = { path = "appcore" }
+async-trait = "0.1"
 axum = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "charset"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 erased-serde = {version = "0.4"}

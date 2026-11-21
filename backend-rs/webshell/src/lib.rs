@@ -1,6 +1,9 @@
+pub mod claims;
 pub mod config;
 pub mod error;
 pub mod forwarded;
+pub mod image_storage;
+pub mod provisioning;
 
 use axum::{Json, Router, extract::DefaultBodyLimit, response::IntoResponse, routing::get};
 

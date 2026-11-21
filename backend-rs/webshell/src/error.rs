@@ -8,11 +8,27 @@ pub enum WebshellError {
     NotFound(Option<String>),
     Forbid(Option<String>),
     TooManyRequests(Option<String>),
+    // Server-side faults the shell cannot express as a client-facing status
+    // (storage IO, malformed trusted IdP data); mirrors the C# unhandled
+    // exception path, which surfaces as a 500.
+    Internal(Option<String>),
 }
 
 impl From<InvariantViolation> for WebshellError {
     fn from(value: InvariantViolation) -> Self {
         Self::BadRequest(Some(value.0))
+    }
+}
+
+impl From<std::io::Error> for WebshellError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Internal(Some(error.to_string()))
+    }
+}
+
+impl From<reqwest::Error> for WebshellError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Internal(Some(error.to_string()))
     }
 }
 
@@ -23,6 +39,7 @@ impl IntoResponse for WebshellError {
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Forbid(message) => (StatusCode::FORBIDDEN, message),
             Self::TooManyRequests(message) => (StatusCode::TOO_MANY_REQUESTS, message),
+            Self::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
         };
         let mut response = match message {
             Some(message) => (
@@ -71,6 +88,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn internal_error_maps_to_500_with_message() {
+        let response = WebshellError::Internal(Some("disk full".into())).into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(body(response).await, "disk full");
+    }
+
+    #[test]
+    fn io_errors_become_internal_errors() {
+        assert!(matches!(
+            WebshellError::from(std::io::Error::other("boom")),
+            WebshellError::Internal(_)
+        ));
+    }
+
+    #[tokio::test]
     async fn absent_message_leaves_body_and_content_type_empty() {
         for (status, error) in [
             (StatusCode::BAD_REQUEST, WebshellError::BadRequest(None)),
@@ -79,6 +115,10 @@ mod tests {
             (
                 StatusCode::TOO_MANY_REQUESTS,
                 WebshellError::TooManyRequests(None),
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                WebshellError::Internal(None),
             ),
         ] {
             let response = error.into_response();

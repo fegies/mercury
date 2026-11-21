@@ -2,7 +2,7 @@ use time::OffsetDateTime;
 use time::macros::date;
 use uuid::Uuid;
 
-use wellspring::{Aggregate, CommitLease, CommitResult, Event, EventStore, EventSelector};
+use wellspring::{Aggregate, CommitLease, CommitResult, ErasedEvent, Event, EventStore, EventSelector};
 
 mod store_tests;
 
@@ -143,17 +143,14 @@ impl CommitLease for InMemoryLease<'_> {
 
 	async fn commit_events(
 		self,
-		events: impl IntoIterator<Item: Event>,
+		events: &[&dyn ErasedEvent],
 	) -> Result<CommitResult, Self::Err> {
-		let events: Vec<_> = events.into_iter().collect();
 		if events.is_empty() {
 			return Ok(CommitResult::Committed);
 		}
 
-		for event in &events {
-			validate(event.event_type(), &serde_json::to_value(event).map_err(
-				|error| InMemoryStoreErr::new(error.to_string()),
-			)?)?;
+		for event in events {
+			validate(event.event_type(), &payload_value(*event)?)?;
 		}
 
 		let injected = std::mem::take(&mut self.store.inject_once);
@@ -172,13 +169,28 @@ impl CommitLease for InMemoryLease<'_> {
 			self.store.events.push(StoredRow {
 				sequence_id,
 				event_type: event.event_type().to_string(),
-				payload: serde_json::to_string(event)
-					.map_err(|error| InMemoryStoreErr::new(error.to_string()))?,
+				payload: payload_string(*event)?,
 			});
 		}
 
 		Ok(CommitResult::Committed)
 	}
+}
+
+fn payload_string(event: &dyn ErasedEvent) -> Result<String, InMemoryStoreErr> {
+	let mut json = serde_json::Serializer::new(Vec::new());
+	{
+		let mut erased = <dyn erased_serde::Serializer>::erase(&mut json);
+		event
+			.erased_serialize(&mut erased)
+			.map_err(|error| InMemoryStoreErr::new(error.to_string()))?;
+	}
+	String::from_utf8(json.into_inner()).map_err(|error| InMemoryStoreErr::new(error.to_string()))
+}
+
+fn payload_value(event: &dyn ErasedEvent) -> Result<serde_json::Value, InMemoryStoreErr> {
+	serde_json::from_str(&payload_string(event)?)
+		.map_err(|error| InMemoryStoreErr::new(error.to_string()))
 }
 
 pub fn fold_rows<TA: Aggregate>(rows: &[StoredRow]) -> Result<TA, Box<dyn core::error::Error>> {

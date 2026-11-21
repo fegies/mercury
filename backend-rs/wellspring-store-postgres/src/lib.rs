@@ -11,7 +11,7 @@ use tokio_postgres::{
     binary_copy::BinaryCopyInWriter,
     types::{Json, ToSql, Type},
 };
-use wellspring::{CommitLease, CommitResult, Event, EventStore};
+use wellspring::{CommitLease, CommitResult, ErasedEvent, EventStore};
 
 use std::fmt::Write;
 
@@ -147,16 +147,14 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
 
     async fn commit_events(
         self,
-        events: impl IntoIterator<Item: Event>,
+        events: &[&dyn wellspring::ErasedEvent],
     ) -> Result<wellspring::CommitResult, Self::Err> {
-        let events: Vec<_> = events.into_iter().collect();
         if events.is_empty() {
             return Ok(CommitResult::Committed);
         }
 
-        for event in &events {
-            let payload = serde_json::to_value(event)
-                .map_err(|error| SerializationError(Box::new(error)))?;
+        for event in events {
+            let payload = payload_value(*event)?;
             validate_payload(event.event_type(), &payload)?;
         }
 
@@ -164,7 +162,10 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
             self.selectors
                 .iter()
                 .map(|s| s.dimensions())
-                .chain(events.iter().map(|e| e as &dyn Serialize)),
+                .chain(events.iter().map(|e| {
+                    let erased_payload: &dyn Serialize = *e;
+                    erased_payload
+                })),
         );
 
         let transaction = self.client.transaction().await?;
@@ -220,11 +221,12 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
         let mut writer = pin!(BinaryCopyInWriter::new(writer, &[Type::TEXT, Type::JSONB]));
 
         for event in events {
+            let erased_payload: &dyn Serialize = *event;
             writer
                 .as_mut()
 				.write_raw([
 					&event.event_type() as &dyn ToSql,
-					&Json(Wrapper { inner: &event }),
+					&Json(Wrapper { inner: erased_payload }),
 				])
                 .await?;
         }
@@ -254,6 +256,17 @@ impl serde::Serialize for Wrapper<'_> {
     {
         self.inner.serialize(serializer)
     }
+}
+
+fn payload_value(event: &dyn ErasedEvent) -> Result<serde_json::Value, PostgresStoreErr> {
+	let mut json = serde_json::Serializer::new(Vec::new());
+	{
+		let mut erased = <dyn erased_serde::Serializer>::erase(&mut json);
+		event
+			.erased_serialize(&mut erased)
+			.map_err(|error| SerializationError(Box::new(error)))?;
+	}
+	serde_json::from_slice(&json.into_inner()).map_err(|error| SerializationError(Box::new(error)))
 }
 
 fn validate_payload(

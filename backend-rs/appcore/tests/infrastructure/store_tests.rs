@@ -78,7 +78,9 @@ async fn append_assigns_monotonic_sequence_ids() {
 		.await
 		.unwrap();
 
-	let result = lease.commit_events([input]).await.unwrap();
+	let owned = [input];
+	let events: [&dyn wellspring::ErasedEvent; 1] = [&owned[0]];
+	let result = lease.commit_events(&events).await.unwrap();
 
 	assert_eq!(result, CommitResult::Committed);
 	assert_eq!(store.events().len(), 1);
@@ -104,7 +106,9 @@ async fn append_succeeds_when_boundary_is_current() {
 		.await
 		.unwrap();
 
-	let result = lease.commit_events([input]).await.unwrap();
+	let owned = [input];
+	let events: [&dyn wellspring::ErasedEvent; 1] = [&owned[0]];
+	let result = lease.commit_events(&events).await.unwrap();
 
 	assert_eq!(result, CommitResult::Committed);
 	assert_eq!(store.events().len(), 3);
@@ -129,7 +133,9 @@ async fn append_stale_boundary_reports_concurrency_conflict() {
 		.await
 		.unwrap();
 
-	let result = lease.commit_events([input]).await.unwrap();
+	let owned = [input];
+	let events: [&dyn wellspring::ErasedEvent; 1] = [&owned[0]];
+	let result = lease.commit_events(&events).await.unwrap();
 
 	assert_eq!(result, CommitResult::ConcurrencyConflict);
 }
@@ -148,8 +154,10 @@ async fn append_no_conflict_for_unrelated_partition() {
 		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
+	let owned = [auction_created(auction_y)];
+	let events: [&dyn wellspring::ErasedEvent; 1] = [&owned[0]];
 	let result = lease
-		.commit_events([auction_created(auction_y)])
+		.commit_events(&events)
 		.await
 		.unwrap();
 
@@ -178,7 +186,9 @@ async fn append_validates_payloads() {
 		.await
 		.unwrap();
 
-	let result = lease.commit_events([EmptyEvent]).await;
+	let owned = [EmptyEvent];
+	let events: [&dyn wellspring::ErasedEvent; 1] = [&owned[0]];
+	let result = lease.commit_events(&events).await;
 
 	assert!(result.is_err());
 }

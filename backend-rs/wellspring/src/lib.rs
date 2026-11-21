@@ -6,6 +6,16 @@ pub trait Event: Serialize {
 	fn event_type(&self) -> &'static str;
 }
 
+pub trait ErasedEvent: erased_serde::Serialize {
+	fn event_type(&self) -> &'static str;
+}
+
+impl<T: Event> ErasedEvent for T {
+	fn event_type(&self) -> &'static str {
+		Event::event_type(self)
+	}
+}
+
 /// Caller-chosen output wrapper for decisions committing more than one event type;
 /// serializes transparently so event payloads and dimensions stay flat.
 #[derive(Debug)]
@@ -169,7 +179,10 @@ where
 
         match decision.decide(context, &owned_selectors) {
             DecisionResult::Accept { output, events } => {
-                match commit_lease.commit_events(events).await? {
+                let owned: Vec<TD::TNewEvent> = events.into_iter().collect();
+                let erased: Vec<&dyn ErasedEvent> =
+                    owned.iter().map(|e| e as &dyn ErasedEvent).collect();
+                match commit_lease.commit_events(&erased).await? {
 					CommitResult::Committed => {
                         return Ok(Ok(output));
                     }
@@ -229,6 +242,6 @@ pub trait CommitLease {
 
     async fn commit_events(
         self,
-        events: impl IntoIterator<Item: Event>,
+        events: &[&dyn ErasedEvent],
     ) -> Result<CommitResult, Self::Err>;
 }

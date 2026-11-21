@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use wellspring::EventStore;
+use wellspring::{Aggregate, EventSelector, EventStore};
 
 use crate::config::AuctionConfig;
 use crate::evaluators::bid_pricing;
@@ -36,10 +36,12 @@ impl<'a, S: EventStore> AuctionService<'a, S> {
 	}
 
 	pub async fn get_auction_state(&mut self, auction_id: Uuid) -> Result<AuctionState, S::Err> {
-		let selectors = [AuctionSelector::for_auction(auction_id)];
-		let (state, _lease) = self
+		let selector = AuctionSelector::for_auction(auction_id);
+		let selectors: [&dyn EventSelector; 1] = [&selector];
+		let mut state = AuctionState::seed();
+		let _lease = self
 			.store
-			.query_context::<AuctionState, _>(&selectors)
+			.query_context(&selectors, &mut state)
 			.await?;
 		Ok(state)
 	}
@@ -94,10 +96,12 @@ impl<'a, S: EventStore> UserService<'a, S> {
 	}
 
 	pub async fn get_user_by_id(&mut self, user_id: Uuid) -> Result<Option<UserState>, S::Err> {
-		let selectors = [UserSelector::for_user(user_id)];
-		let (state, _lease) = self
+		let selector = UserSelector::for_user(user_id);
+		let selectors: [&dyn EventSelector; 1] = [&selector];
+		let mut state = UserState::seed();
+		let _lease = self
 			.store
-			.query_context::<UserState, _>(&selectors)
+			.query_context(&selectors, &mut state)
 			.await?;
 		Ok((state.user_id != Uuid::nil()).then_some(state))
 	}
@@ -107,10 +111,12 @@ impl<'a, S: EventStore> UserService<'a, S> {
 		issuer: &str,
 		subject: &str,
 	) -> Result<Option<Uuid>, S::Err> {
-		let selectors = [OidIdentitySelector::new(issuer, subject)];
-		let (state, _lease) = self
+		let selector = OidIdentitySelector::new(issuer, subject);
+		let selectors: [&dyn EventSelector; 1] = [&selector];
+		let mut state = UserState::seed();
+		let _lease = self
 			.store
-			.query_context::<UserState, _>(&selectors)
+			.query_context(&selectors, &mut state)
 			.await?;
 		Ok((state.user_id != Uuid::nil()).then_some(state.user_id))
 	}

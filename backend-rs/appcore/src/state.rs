@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use wellspring::Aggregate;
 
-use crate::events::{self, DecodedEvent, DecodeError};
+use crate::events::{self, DecodedEvent};
 
 pub const NIL_AUCTION_ID: Uuid = Uuid::nil();
 
@@ -123,8 +123,6 @@ impl AuctionState {
 }
 
 impl Aggregate for AuctionState {
-	type Error = DecodeError;
-
 	fn seed() -> Self {
 		Self::empty()
 	}
@@ -134,7 +132,7 @@ impl Aggregate for AuctionState {
 		_insertion_time: OffsetDateTime,
 		event_type: &str,
 		event_payload: &str,
-	) -> Result<(), Self::Error> {
+	) -> Result<(), Box<dyn core::error::Error + 'static>> {
 		match events::decode(event_type, event_payload)? {
 			DecodedEvent::AuctionCreated(event) => self.incorporate_created(&event),
 			DecodedEvent::AuctionUpdated(event) => self.incorporate_updated(&event),
@@ -194,8 +192,6 @@ impl UserState {
 }
 
 impl Aggregate for UserState {
-	type Error = DecodeError;
-
 	fn seed() -> Self {
 		Self::empty()
 	}
@@ -205,7 +201,7 @@ impl Aggregate for UserState {
 		_insertion_time: OffsetDateTime,
 		event_type: &str,
 		event_payload: &str,
-	) -> Result<(), Self::Error> {
+	) -> Result<(), Box<dyn core::error::Error + 'static>> {
 		match events::decode(event_type, event_payload)? {
 			DecodedEvent::UserCreated(event) => {
 				self.user_id = event.user_id;

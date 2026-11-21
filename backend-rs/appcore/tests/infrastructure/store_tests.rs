@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use wellspring::{CommitLease, CommitResult, EventStore};
+use wellspring::{Aggregate, CommitLease, CommitResult, EventSelector, EventStore};
 
 use appcore::{AuctionState, AuctionSelector, AUCTION_EVENT_TYPES};
 
@@ -16,9 +16,11 @@ async fn read_filters_by_types_and_constraints() {
 		StoredRow::new(&auction_created(auction_y), 2),
 	]);
 
-	let selectors = [AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES)];
-	let (state, _lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let selector = AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
+	let mut state = AuctionState::seed();
+	let _lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -30,9 +32,11 @@ async fn read_head_is_zero_when_nothing_matches() {
 	let mut store = InMemoryEventStore::new();
 	store.seed([StoredRow::new(&auction_created(Uuid::new_v4()), 5)]);
 
-	let selectors = [AuctionSelector::new(Uuid::new_v4(), AUCTION_EVENT_TYPES)];
-	let (state, _lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let selector = AuctionSelector::new(Uuid::new_v4(), AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
+	let mut state = AuctionState::seed();
+	let _lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -50,9 +54,11 @@ async fn read_head_is_max_matched_sequence_id() {
 		StoredRow::new(&auction_created(auction_x), 9),
 	]);
 
-	let selectors = [AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES)];
-	let (state, _lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let selector = AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
+	let mut state = AuctionState::seed();
+	let _lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -63,10 +69,12 @@ async fn read_head_is_max_matched_sequence_id() {
 async fn append_assigns_monotonic_sequence_ids() {
 	let mut store = InMemoryEventStore::new();
 	let input = auction_created(Uuid::new_v4());
-	let selectors = [AuctionSelector::new(input.auction_id, AUCTION_EVENT_TYPES)];
+	let selector = AuctionSelector::new(input.auction_id, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
 
-	let (_, lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let mut state = AuctionState::seed();
+	let lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -87,10 +95,12 @@ async fn append_succeeds_when_boundary_is_current() {
 		StoredRow::new(&auction_created(auction_y), 2),
 	]);
 	let input = auction_created(auction_x);
-	let selectors = [AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES)];
+	let selector = AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
 
-	let (_, lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let mut state = AuctionState::seed();
+	let lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -106,14 +116,16 @@ async fn append_stale_boundary_reports_concurrency_conflict() {
 	let mut store = InMemoryEventStore::new();
 	store.seed([StoredRow::new(&auction_created(auction_x), 1)]);
 	let input = auction_created(auction_x);
-	let selectors = [AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES)];
+	let selector = AuctionSelector::new(auction_x, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
 
 	// A concurrent writer lands between the read and the commit: the lease's
 	// boundary is stale by the time commit_events re-checks it.
 	store.inject_once(&auction_created(auction_x));
 
-	let (_, lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let mut state = AuctionState::seed();
+	let lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 
@@ -128,10 +140,12 @@ async fn append_no_conflict_for_unrelated_partition() {
 	let auction_y = Uuid::new_v4();
 	let mut store = InMemoryEventStore::new();
 	store.seed([StoredRow::new(&auction_created(auction_x), 1)]);
-	let selectors = [AuctionSelector::new(auction_y, AUCTION_EVENT_TYPES)];
+	let selector = AuctionSelector::new(auction_y, AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
 
-	let (_, lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let mut state = AuctionState::seed();
+	let lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 	let result = lease
@@ -155,10 +169,12 @@ async fn append_validates_payloads() {
 	}
 
 	let mut store = InMemoryEventStore::new();
-	let selectors = [AuctionSelector::new(Uuid::new_v4(), AUCTION_EVENT_TYPES)];
+	let selector = AuctionSelector::new(Uuid::new_v4(), AUCTION_EVENT_TYPES);
+	let selectors: [&dyn EventSelector; 1] = [&selector];
 
-	let (_, lease) = store
-		.query_context::<AuctionState, _>(&selectors)
+	let mut state = AuctionState::seed();
+	let lease = store
+		.query_context(&selectors, &mut state)
 		.await
 		.unwrap();
 

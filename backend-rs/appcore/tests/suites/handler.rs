@@ -5,7 +5,7 @@ use wellspring::{Decision, DecisionResult, evaluate_event_async};
 use appcore::evaluators::{AuctionDecision, AuctionDecisionResult, InvariantViolation, evaluate_auction};
 use appcore::{
 	AuctionCreated, AuctionClosed, AuctionCloseReason, AuctionState, AuctionSelector,
-	DecodeError, AUCTION_EVENT_TYPES, AUCTION_UPDATED,
+	AUCTION_EVENT_TYPES, AUCTION_UPDATED,
 };
 
 use crate::infrastructure::{InMemoryEventStore, StoredRow, auction_created, closed};
@@ -34,8 +34,6 @@ impl AuctionDecision for EchoDecision {
 struct RowCount(usize);
 
 impl wellspring::Aggregate for RowCount {
-	type Error = DecodeError;
-
 	fn seed() -> Self {
 		Self(0)
 	}
@@ -45,7 +43,7 @@ impl wellspring::Aggregate for RowCount {
 		_insertion_time: time::OffsetDateTime,
 		_event_type: &str,
 		_event_payload: &str,
-	) -> Result<(), Self::Error> {
+	) -> Result<(), Box<dyn core::error::Error + 'static>> {
 		self.0 += 1;
 		Ok(())
 	}

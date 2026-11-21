@@ -98,20 +98,16 @@ impl Default for InMemoryEventStore {
 impl EventStore for InMemoryEventStore {
 	type Err = InMemoryStoreErr;
 
-	type CommitLease<'s, TS>
-		= InMemoryLease<'s, TS>
+	type CommitLease<'s>
+		= InMemoryLease<'s>
 	where
-		TS: EventSelector + 's,
 		Self: 's;
 
-	async fn query_context<'s, TA, TS>(
+	async fn query_context<'s>(
 		&'s mut self,
-		selectors: &'s [TS],
-	) -> Result<(TA, Self::CommitLease<'s, TS>), Self::Err>
-	where
-		TA: Aggregate,
-		TS: EventSelector,
-	{
+		selectors: &'s [&'s dyn EventSelector],
+		state: &mut dyn Aggregate,
+	) -> Result<Self::CommitLease<'s>, Self::Err> {
 		let mut matching: Vec<StoredRow> = self
 			.events
 			.iter()
@@ -122,31 +118,27 @@ impl EventStore for InMemoryEventStore {
 
 		let head = matching.last().map(|row| row.sequence_id).unwrap_or(0);
 
-		let mut state = TA::seed();
 		for row in &matching {
 			state
 				.include_event(test_now(), &row.event_type, &row.payload)
 				.map_err(|error| InMemoryStoreErr::new(error.to_string()))?;
 		}
 
-		Ok((
-			state,
-			InMemoryLease {
-				head,
-				selectors,
-				store: self,
-			},
-		))
+		Ok(InMemoryLease {
+			head,
+			selectors,
+			store: self,
+		})
 	}
 }
 
-pub struct InMemoryLease<'s, TS> {
+pub struct InMemoryLease<'s> {
 	head: i64,
-	selectors: &'s [TS],
+	selectors: &'s [&'s dyn EventSelector],
 	store: &'s mut InMemoryEventStore,
 }
 
-impl<TS: EventSelector> CommitLease for InMemoryLease<'_, TS> {
+impl CommitLease for InMemoryLease<'_> {
 	type Err = InMemoryStoreErr;
 
 	async fn commit_events(
@@ -189,7 +181,7 @@ impl<TS: EventSelector> CommitLease for InMemoryLease<'_, TS> {
 	}
 }
 
-pub fn fold_rows<TA: Aggregate>(rows: &[StoredRow]) -> Result<TA, TA::Error> {
+pub fn fold_rows<TA: Aggregate>(rows: &[StoredRow]) -> Result<TA, Box<dyn core::error::Error>> {
 	let mut state = TA::seed();
 	for row in rows {
 		state.include_event(test_now(), &row.event_type, &row.payload)?;
@@ -219,7 +211,7 @@ fn validate(event_type: &str, payload: &serde_json::Value) -> Result<(), InMemor
 	Ok(())
 }
 
-pub fn matches(row: &StoredRow, selectors: &[impl EventSelector]) -> bool {
+pub fn matches(row: &StoredRow, selectors: &[&dyn EventSelector]) -> bool {
 	for selector in selectors {
 		if !selector.event_types().contains(&row.event_type.as_str()) {
 			continue;

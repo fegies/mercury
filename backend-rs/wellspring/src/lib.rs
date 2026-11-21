@@ -86,16 +86,16 @@ where
 }
 
 pub trait Aggregate {
-    type Error: Error + 'static;
-
-    fn seed() -> Self;
+    fn seed() -> Self
+    where
+        Self: Sized;
 
     fn include_event(
         &mut self,
         insertion_time: time::OffsetDateTime,
         event_type: &str,
         event_payload: &str,
-    ) -> Result<(), Self::Error>;
+    ) -> Result<(), Box<dyn Error + 'static>>;
 }
 
 pub enum DecisionResult<TResult, TNewEvent, TErr, TSelectors> {
@@ -152,17 +152,22 @@ pub async fn evaluate_event_async<TD, TAgg>(
 ) -> Result<Result<TD::Output, TD::TErr>, EvalError>
 where
     TD: Decision<TAgg>,
-    TAgg: Aggregate,
+    TAgg: Aggregate + Sized,
 {
-    let mut selectors: Vec<_> = decision.initial_selector().into_iter().collect();
+    let mut owned_selectors: Vec<_> = decision.initial_selector().into_iter().collect();
+    let mut selectors: Vec<&dyn EventSelector> = owned_selectors
+        .iter()
+        .map(|s| s as &dyn EventSelector)
+        .collect();
 
     let mut expansions_remaining = 10;
     let mut commit_attempts_remaining = 10;
 
     loop {
-        let (context, commit_lease) = store.query_context(&selectors).await?;
+        let mut context = TAgg::seed();
+        let commit_lease = store.query_context(&selectors, &mut context).await?;
 
-        match decision.decide(context, &selectors) {
+        match decision.decide(context, &owned_selectors) {
             DecisionResult::Accept { output, events } => {
                 match commit_lease.commit_events(events).await? {
 					CommitResult::Committed => {
@@ -187,7 +192,11 @@ where
                     return Err(EvalError::ExpansionsExhausted);
                 }
                 core::mem::drop(commit_lease);
-                selectors.extend(more_selectors);
+                owned_selectors.extend(more_selectors);
+                selectors = owned_selectors
+                    .iter()
+                    .map(|s| s as &dyn EventSelector)
+                    .collect();
             }
         }
     }
@@ -203,18 +212,15 @@ pub enum CommitResult {
 pub trait EventStore {
     type Err: Error + 'static;
 
-    type CommitLease<'s, TS>: CommitLease
+    type CommitLease<'s>: CommitLease
     where
-        TS: EventSelector + 's,
         Self: 's;
 
-    async fn query_context<'s, TA, TS>(
+    async fn query_context<'s>(
         &'s mut self,
-        selectors: &'s [TS],
-    ) -> Result<(TA, Self::CommitLease<'s, TS>), Self::Err>
-    where
-        TA: Aggregate,
-        TS: EventSelector;
+        selectors: &'s [&'s dyn EventSelector],
+        state: &mut dyn Aggregate,
+    ) -> Result<Self::CommitLease<'s>, Self::Err>;
 }
 
 #[allow(async_fn_in_trait)]

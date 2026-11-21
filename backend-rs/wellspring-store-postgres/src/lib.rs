@@ -11,7 +11,7 @@ use tokio_postgres::{
     binary_copy::BinaryCopyInWriter,
     types::{Json, ToSql, Type},
 };
-use wellspring::{CommitLease, CommitResult, Event, EventSelector, EventStore};
+use wellspring::{CommitLease, CommitResult, Event, EventStore};
 
 use std::fmt::Write;
 
@@ -58,49 +58,57 @@ impl From<tokio_postgres::Error> for PostgresStoreErr {
     }
 }
 
-#[derive(Debug)]
-pub struct PostgresCommitLease<'s, TSel> {
+pub struct PostgresCommitLease<'s> {
     sequence_id: i64,
-    selectors: &'s [TSel],
+    selectors: &'s [&'s dyn wellspring::EventSelector],
     client: &'s mut Client,
+}
+
+impl core::fmt::Debug for PostgresCommitLease<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PostgresCommitLease")
+            .field("sequence_id", &self.sequence_id)
+            .field(
+                "event_types",
+                &self
+                    .selectors
+                    .iter()
+                    .map(|s| s.event_types())
+                    .collect::<Vec<_>>(),
+            )
+            .finish()
+    }
 }
 
 impl EventStore for PostgresStore {
     type Err = PostgresStoreErr;
 
-    type CommitLease<'s, TS>
-        = PostgresCommitLease<'s, TS>
+    type CommitLease<'s>
+        = PostgresCommitLease<'s>
     where
-        TS: EventSelector + 's,
         Self: 's;
 
-    async fn query_context<'s, TA, TS>(
+    async fn query_context<'s>(
         &'s mut self,
-        selectors: &'s [TS],
-    ) -> Result<(TA, Self::CommitLease<'s, TS>), Self::Err>
-    where
-        TA: wellspring::Aggregate,
-        TS: wellspring::EventSelector,
-    {
+        selectors: &'s [&'s dyn wellspring::EventSelector],
+        state: &mut dyn wellspring::Aggregate,
+    ) -> Result<Self::CommitLease<'s>, Self::Err> {
         if selectors.is_empty() {
-            return Ok((
-                TA::seed(),
-                PostgresCommitLease {
-                    sequence_id: 0,
-                    selectors,
-                    client: &mut self.client,
-                },
-            ));
+            return Ok(PostgresCommitLease {
+                sequence_id: 0,
+                selectors,
+                client: &mut self.client,
+            });
         }
 
         let client = &mut self.client;
 
         let rows = with_boundary_predicate(selectors, async |predicate, predicate_params| {
-			let statement = format!(
-				"SELECT sequence_id, insertion_time, event_type, payload::text
+            let statement = format!(
+                "SELECT sequence_id, insertion_time, event_type, payload::text
 			        FROM app_events WHERE {} ORDER BY sequence_id ASC",
-				predicate
-			);
+                predicate
+            );
 
             client
                 .query_typed_raw(&statement, predicate_params.iter().cloned())
@@ -111,7 +119,6 @@ impl EventStore for PostgresStore {
         let mut rows = pin!(rows);
 
         let mut max_seq_id = 0;
-        let mut result = TA::seed();
 
         while let Some(row) = rows.next().await {
             let row = row?;
@@ -121,25 +128,20 @@ impl EventStore for PostgresStore {
             let payload: &str = row.get(3);
 
             max_seq_id = sequence_id;
-            result
+            state
                 .include_event(insertion_time, event_type, payload)
-                .map_err(|e| SerializationError(Box::new(e)))?;
+                .map_err(SerializationError)?;
         }
 
-        Ok((
-            result,
-            PostgresCommitLease {
-                sequence_id: max_seq_id,
-                selectors,
-                client: &mut self.client,
-            },
-        ))
+        Ok(PostgresCommitLease {
+            sequence_id: max_seq_id,
+            selectors,
+            client: &mut self.client,
+        })
     }
 }
 
-impl<'a, TSel> CommitLease for PostgresCommitLease<'a, TSel>
-where
-    TSel: EventSelector,
+impl<'a> CommitLease for PostgresCommitLease<'a>
 {
     type Err = PostgresStoreErr;
 
@@ -279,7 +281,7 @@ fn validate_payload(
 	Ok(())
 }
 
-async fn with_boundary_predicate<'a, T, TF>(selectors: &[impl EventSelector], cb: TF) -> T
+async fn with_boundary_predicate<'a, T, TF>(selectors: &[&'a dyn wellspring::EventSelector], cb: TF) -> T
 where
     TF: for<'i> AsyncFnOnce(String, Vec<(&'i dyn ToSql, Type)>) -> T,
 {

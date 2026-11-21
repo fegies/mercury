@@ -256,9 +256,9 @@ fn initial_selector_unknown_identity_matches_only_user_created_of_given_identity
 		crate::infrastructure::StoredRow::new(&other_subject, 2),
 		crate::infrastructure::StoredRow::new(&update, 3),
 	];
-	assert!(crate::infrastructure::matches(&store_rows[0], std::slice::from_ref(&selector)));
-	assert!(!crate::infrastructure::matches(&store_rows[1], std::slice::from_ref(&selector)));
-	assert!(!crate::infrastructure::matches(&store_rows[2], std::slice::from_ref(&selector)));
+	assert!(crate::infrastructure::matches(&store_rows[0], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
+	assert!(!crate::infrastructure::matches(&store_rows[1], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
+	assert!(!crate::infrastructure::matches(&store_rows[2], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
 }
 
 #[test]
@@ -297,9 +297,9 @@ fn initial_selector_known_user_id_matches_all_events_of_that_user() {
 		crate::infrastructure::StoredRow::new(&update, 2),
 		crate::infrastructure::StoredRow::new(&other_user, 3),
 	];
-	assert!(crate::infrastructure::matches(&store_rows[0], std::slice::from_ref(&selector)));
-	assert!(crate::infrastructure::matches(&store_rows[1], std::slice::from_ref(&selector)));
-	assert!(!crate::infrastructure::matches(&store_rows[2], std::slice::from_ref(&selector)));
+	assert!(crate::infrastructure::matches(&store_rows[0], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
+	assert!(crate::infrastructure::matches(&store_rows[1], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
+	assert!(!crate::infrastructure::matches(&store_rows[2], std::slice::from_ref(&(&selector as &dyn wellspring::EventSelector))));
 }
 
 #[test]

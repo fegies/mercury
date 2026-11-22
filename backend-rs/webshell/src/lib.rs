@@ -1,3 +1,4 @@
+pub mod auctions;
 pub mod auth;
 pub mod claims;
 pub mod config;
@@ -38,6 +39,8 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
         .route("/api/signin-oidc", get(oidc::signin_oidc))
         .route("/api/logout", post(oidc::logout))
         .route("/api/userinfo/me", get(userinfo::me))
+        .nest("/api/auctions", auctions::router())
+        .route("/api/profilepictures/{id}", get(auctions::profile_picture))
         .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
         .layer(middleware::from_fn(
             session::restore_absolute_expiry_middleware,
@@ -55,6 +58,7 @@ mod tests {
     use super::*;
     use crate::config::OidcConfig;
     use crate::provisioning::UserProvisioner;
+    use appcore::config::AuctionConfig;
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
@@ -63,8 +67,10 @@ mod tests {
         UserInfoUrl,
     };
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-    use std::sync::Arc;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
     use time::{Duration, OffsetDateTime};
+    use tokio::io::AsyncRead;
     use tower::ServiceExt;
     use tower_sessions::cookie::{Cookie, CookieJar};
     use tower_sessions::session::{Id, Record};
@@ -86,6 +92,7 @@ mod tests {
                 provider_type: crate::config::ProviderType::Generic,
             },
             image_storage_base_path: "data/images".to_string(),
+            auction_config: AuctionConfig::default(),
         }
     }
 
@@ -150,7 +157,38 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct StubImageStorage {
+        stored: Mutex<Vec<(String, Uuid)>>,
+        deleted: Mutex<Vec<(String, Uuid)>>,
+    }
+
+    #[async_trait]
+    impl crate::image_storage::ImageStorage for StubImageStorage {
+        async fn store(
+            &self,
+            area: &str,
+            _source: &mut (dyn AsyncRead + Unpin + Send),
+        ) -> Result<Uuid, WebshellError> {
+            let id = Uuid::new_v4();
+            self.stored.lock().unwrap().push((area.to_string(), id));
+            Ok(id)
+        }
+
+        fn resolve_path(&self, _area: &str, _id: Uuid) -> Option<PathBuf> {
+            None
+        }
+
+        async fn delete(&self, area: &str, id: Uuid) {
+            self.deleted.lock().unwrap().push((area.to_string(), id));
+        }
+    }
+
     fn test_state() -> AppState {
+        test_state_with_storage(Arc::new(StubImageStorage::default()))
+    }
+
+    fn test_state_with_storage(image_storage: Arc<dyn crate::image_storage::ImageStorage>) -> AppState {
         AppState {
             config: test_config(),
             pool: test_pool(),
@@ -158,7 +196,8 @@ mod tests {
             end_session: None,
             http: reqwest::Client::new(),
             provisioner: Arc::new(StubProvisioner),
-            image_storage: Arc::new(crate::image_storage::FsImageStorage::new("data/images")),
+            image_storage,
+            auction_config: AuctionConfig::default(),
         }
     }
 
@@ -186,15 +225,20 @@ mod tests {
     }
 
     fn signed_in_cookie(key: &Key, user_id: Uuid) -> String {
+        signed_cookie_with_roles(key, user_id, serde_json::json!(["Admin"]))
+    }
+
+    fn signed_user_cookie(key: &Key, user_id: Uuid) -> String {
+        signed_cookie_with_roles(key, user_id, serde_json::json!([]))
+    }
+
+    fn signed_cookie_with_roles(key: &Key, user_id: Uuid, roles: serde_json::Value) -> String {
         let mut data = serde_json::Map::new();
         data.insert(
             crate::session::LOCAL_USERID_KEY.to_string(),
             serde_json::Value::String(user_id.to_string()),
         );
-        data.insert(
-            crate::session::ROLES_KEY.to_string(),
-            serde_json::json!(["Admin"]),
-        );
+        data.insert(crate::session::ROLES_KEY.to_string(), roles);
         signed_session_cookie(key, data)
     }
 
@@ -211,6 +255,30 @@ mod tests {
         }
         build_router_with_session_key(state, key.clone())
             .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    async fn post_body(
+        state: AppState,
+        key: &Key,
+        method: &'static str,
+        path: &str,
+        cookie: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> axum::http::Response<Body> {
+        build_router_with_session_key(state, key.clone())
+            .oneshot(
+                Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header(header::COOKIE, cookie)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
             .await
             .unwrap()
     }
@@ -368,5 +436,177 @@ mod tests {
         let cookie = signed_in_cookie(&key, user_id);
         let response = get_response(test_state(), &key, "GET", "/api/userinfo/me", Some(&cookie)).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    fn multipart_body(parts: &[(&str, &[u8])]) -> (String, Vec<u8>) {
+        const BOUNDARY: &str = "----webshell-tests";
+        let mut body = Vec::new();
+        for (name, content) in parts {
+            body.extend_from_slice(format!("--{BOUNDARY}\r\n").as_bytes());
+            body.extend_from_slice(
+                format!(
+                    "Content-Disposition: form-data; name=\"{name}\"; filename=\"file.bin\"\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(content);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+        (format!("multipart/form-data; boundary={BOUNDARY}"), body)
+    }
+
+    fn auction_id() -> String {
+        Uuid::new_v4().to_string()
+    }
+
+    const IMAGE_ID: &str = "e3b0c442-98fc-1c14-9afb-f4c8996fb924";
+
+    #[tokio::test]
+    async fn anonymous_auction_routes_are_challenged() {
+        let id = auction_id();
+        let routes = [
+            ("POST", "/api/auctions".to_string()),
+            ("GET", "/api/auctions".to_string()),
+            ("GET", format!("/api/auctions/{id}")),
+            ("PATCH", format!("/api/auctions/{id}")),
+            ("POST", format!("/api/auctions/{id}/bid")),
+            ("POST", format!("/api/auctions/{id}/extend-close")),
+            ("POST", format!("/api/auctions/{id}/images")),
+            ("DELETE", format!("/api/auctions/{id}/images/{IMAGE_ID}")),
+            ("GET", format!("/api/auctions/{id}/images/{IMAGE_ID}")),
+            ("POST", format!("/api/auctions/{id}/close")),
+            ("POST", format!("/api/auctions/{id}/cancel")),
+            ("GET", format!("/api/profilepictures/{IMAGE_ID}")),
+        ];
+        for (method, path) in routes {
+            let response = get_response(test_state(), &Key::generate(), method, &path, None).await;
+            assert_eq!(response.status(), StatusCode::FOUND, "{method} {path}");
+            assert!(
+                location(&response).starts_with("https://idp.example.com/authorize?"),
+                "{method} {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn non_admins_are_forbidden_on_admin_auction_routes() {
+        let id = auction_id();
+        let routes = [
+            ("POST", "/api/auctions".to_string()),
+            ("PATCH", format!("/api/auctions/{id}")),
+            ("POST", format!("/api/auctions/{id}/extend-close")),
+            ("POST", format!("/api/auctions/{id}/images")),
+            ("DELETE", format!("/api/auctions/{id}/images/{IMAGE_ID}")),
+            ("POST", format!("/api/auctions/{id}/close")),
+            ("POST", format!("/api/auctions/{id}/cancel")),
+        ];
+        for (method, path) in routes {
+            let key = Key::generate();
+            let cookie = signed_user_cookie(&key, Uuid::new_v4());
+            let response = get_response(test_state(), &key, method, &path, Some(&cookie)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn signed_in_users_reach_the_read_auction_routes() {
+        // The read routes (and bidding) are open to any signed-in user; the
+        // dead pool surfaces the store-backed handlers as a 500, proving the
+        // routes are not admin-gated.
+        let key = Key::generate();
+        let cookie = signed_user_cookie(&key, Uuid::new_v4());
+        let id = auction_id();
+        for path in [
+            "/api/auctions".to_string(),
+            format!("/api/auctions/{id}"),
+            format!("/api/auctions/{id}/images/{IMAGE_ID}"),
+        ] {
+            let response = get_response(test_state(), &key, "GET", &path, Some(&cookie)).await;
+            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+        }
+
+        let response = post_body(
+            test_state(),
+            &key,
+            "POST",
+            &format!("/api/auctions/{id}/bid"),
+            &cookie,
+            "application/json",
+            br#"{"maximumAmount":1.5}"#.to_vec(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn malformed_auction_bodies_are_rejected_before_the_store() {
+        let key = Key::generate();
+        let cookie = signed_in_cookie(&key, Uuid::new_v4());
+        let state = test_state();
+
+        let response = post_body(
+            state.clone(),
+            &key,
+            "POST",
+            "/api/auctions",
+            &cookie,
+            "application/json",
+            b"{}".to_vec(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let response = post_body(
+            state.clone(),
+            &key,
+            "POST",
+            "/api/auctions",
+            &cookie,
+            "application/json",
+            b"not json".to_vec(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let (content_type, body) = multipart_body(&[("Other", b"x")]);
+        let response = post_body(
+            state,
+            &key,
+            "POST",
+            &format!("/api/auctions/{}/images", auction_id()),
+            &cookie,
+            &content_type,
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let text = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(text.as_ref(), b"No files uploaded.");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn failed_image_uploads_clean_up_the_stored_blobs() {
+        let storage = Arc::new(StubImageStorage::default());
+        let key = Key::generate();
+        let cookie = signed_in_cookie(&key, Uuid::new_v4());
+
+        let (content_type, body) = multipart_body(&[("Files", b"png-bytes")]);
+        let response = post_body(
+            test_state_with_storage(storage.clone()),
+            &key,
+            "POST",
+            &format!("/api/auctions/{}/images", auction_id()),
+            &cookie,
+            &content_type,
+            body,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let stored = storage.stored.lock().unwrap().clone();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].0, "auctions");
+        assert_eq!(*storage.deleted.lock().unwrap(), stored);
     }
 }

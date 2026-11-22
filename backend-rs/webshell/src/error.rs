@@ -1,6 +1,7 @@
 use appcore::evaluators::InvariantViolation;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use wellspring::EvalError;
 
 #[derive(Debug)]
 pub enum WebshellError {
@@ -17,6 +18,16 @@ pub enum WebshellError {
 impl From<InvariantViolation> for WebshellError {
     fn from(value: InvariantViolation) -> Self {
         Self::BadRequest(Some(value.0))
+    }
+}
+
+impl From<EvalError> for WebshellError {
+    fn from(value: EvalError) -> Self {
+        let message = match value {
+            EvalError::StoreError(error) => error.to_string(),
+            other => format!("{other:?}"),
+        };
+        Self::Internal(Some(message))
     }
 }
 
@@ -104,6 +115,20 @@ mod tests {
             WebshellError::from(std::io::Error::other("boom")),
             WebshellError::Internal(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn eval_errors_become_internal_errors() {
+        assert!(matches!(
+            WebshellError::from(EvalError::ExpansionsExhausted),
+            WebshellError::Internal(_)
+        ));
+        let response = WebshellError::from(EvalError::StoreError(Box::new(
+            std::io::Error::other("db down"),
+        )))
+        .into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body(response).await, "db down");
     }
 
     #[tokio::test]

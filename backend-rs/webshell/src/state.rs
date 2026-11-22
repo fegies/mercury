@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use appcore::config::AuctionConfig;
 use deadpool_postgres::Pool;
 use openidconnect::EndSessionUrl;
 
@@ -17,4 +18,5 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub provisioner: Arc<dyn UserProvisioner>,
     pub image_storage: Arc<dyn ImageStorage>,
+    pub auction_config: AuctionConfig,
 }

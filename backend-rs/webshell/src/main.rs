@@ -67,6 +67,8 @@ async fn main() {
         )),
     };
 
+    let auction_config = config.auction_config;
+
     let state = AppState {
         config,
         pool,
@@ -75,6 +77,7 @@ async fn main() {
         http,
         provisioner,
         image_storage,
+        auction_config,
     };
 
     let listener = match tokio::net::TcpListener::bind(state.config.bind_addr).await {

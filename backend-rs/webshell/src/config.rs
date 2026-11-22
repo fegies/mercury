@@ -1,7 +1,9 @@
 use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
+use appcore::config::AuctionConfig;
 use openidconnect::url::Url;
+use rust_decimal::Decimal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
@@ -47,6 +49,7 @@ pub struct AppConfig {
     pub environment: Environment,
     pub oidc: OidcConfig,
     pub image_storage_base_path: String,
+    pub auction_config: AuctionConfig,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -56,6 +59,7 @@ pub struct RawConfig<'a> {
     pub trusted_proxies: Option<&'a str>,
     pub environment: Option<&'a str>,
     pub image_storage_base_path: Option<&'a str>,
+    pub auction_min_bid_increment: Option<&'a str>,
     pub oidc_authority_url: Option<&'a str>,
     pub oidc_client_id: Option<&'a str>,
     pub oidc_client_secret: Option<&'a str>,
@@ -70,6 +74,9 @@ impl AppConfig {
             trusted_proxies: std::env::var("MERCURY_TRUSTED_PROXIES").ok().as_deref(),
             environment: std::env::var("MERCURY_ENVIRONMENT").ok().as_deref(),
             image_storage_base_path: std::env::var("MERCURY_IMAGE_STORAGE_BASE_PATH")
+                .ok()
+                .as_deref(),
+            auction_min_bid_increment: std::env::var("MERCURY_AUCTION_MIN_BID_INCREMENT")
                 .ok()
                 .as_deref(),
             oidc_authority_url: std::env::var("MERCURY_OIDC_AUTHORITY_URL").ok().as_deref(),
@@ -153,6 +160,21 @@ impl AppConfig {
             Some(value) => value.to_string(),
         };
 
+        let auction_config = match raw
+            .auction_min_bid_increment
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => AuctionConfig::default(),
+            Some(value) => AuctionConfig {
+                min_bid_increment: Decimal::from_str(value).map_err(|_| {
+                    format!(
+                        "MERCURY_AUCTION_MIN_BID_INCREMENT is not a valid decimal number, got '{value}'."
+                    )
+                })?,
+            },
+        };
+
         Ok(Self {
             bind_addr,
             database_url: database_url.to_string(),
@@ -165,6 +187,7 @@ impl AppConfig {
                 provider_type,
             },
             image_storage_base_path,
+            auction_config,
         })
     }
 }
@@ -511,5 +534,41 @@ mod tests {
         raw.image_storage_base_path = Some("   ");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_IMAGE_STORAGE_BASE_PATH"), "{error}");
+    }
+
+    #[test]
+    fn defaults_the_auction_min_bid_increment() {
+        let config = parse_config(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        assert_eq!(
+            config.auction_config.min_bid_increment,
+            appcore::config::AuctionConfig::default().min_bid_increment
+        );
+    }
+
+    #[test]
+    fn parses_the_auction_min_bid_increment() {
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        raw.auction_min_bid_increment = Some(" 1.25 ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.auction_config.min_bid_increment.to_string(),
+            "1.25"
+        );
+
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        raw.auction_min_bid_increment = Some("   ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(config.auction_config, appcore::config::AuctionConfig::default());
+    }
+
+    #[test]
+    fn rejects_an_invalid_auction_min_bid_increment() {
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        raw.auction_min_bid_increment = Some("not-a-decimal");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(
+            error.contains("MERCURY_AUCTION_MIN_BID_INCREMENT") && error.contains("not-a-decimal"),
+            "{error}"
+        );
     }
 }

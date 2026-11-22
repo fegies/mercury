@@ -7,11 +7,15 @@ pub mod forwarded;
 pub mod image_storage;
 pub mod oidc;
 pub mod provisioning;
+pub mod rate_limit;
 pub mod session;
 pub mod state;
 pub mod store;
 pub mod userinfo;
 
+use std::sync::Arc;
+
+use axum::Extension;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
 use axum::response::IntoResponse;
@@ -45,6 +49,8 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
         .layer(middleware::from_fn(
             session::restore_absolute_expiry_middleware,
         ))
+        .layer(middleware::from_fn(rate_limit::rate_limit))
+        .layer(Extension(Arc::new(rate_limit::RateLimiter::new())))
         .layer(session::session_layer(key, state.config.environment))
         .with_state(state)
 }
@@ -608,5 +614,45 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].0, "auctions");
         assert_eq!(*storage.deleted.lock().unwrap(), stored);
+    }
+
+    fn login_request(cookie: &str) -> Request<Body> {
+        Request::builder()
+            .method("GET")
+            .uri("/api/login")
+            .header(header::HOST, "127.0.0.1:5023")
+            .header(header::COOKIE, cookie)
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn signed_in_requests_over_the_per_user_budget_get_429_while_anonymous_ones_pass() {
+        let key = Key::generate();
+        let cookie = signed_in_cookie(&key, Uuid::new_v4());
+        let router = build_router_with_session_key(test_state(), key.clone());
+
+        for count in 0..crate::rate_limit::PERMIT_LIMIT {
+            let response = router.clone().oneshot(login_request(&cookie)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "request {count}");
+        }
+
+        let response = router.clone().oneshot(login_request(&cookie)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Anonymous requests take the NoLimiter partition: no cookie, no
+        // budget, and an exhausted budget elsewhere must not touch them.
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/api/healthz")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }

@@ -5,18 +5,18 @@ export type ClientOptions = {
 };
 
 export type AuctionSummary = {
-    id: string;
-    title: string;
-    description: string;
-    minimumPrice: number;
     closureTime: string;
-    isClosed: boolean;
-    isCancelled: boolean;
-    isPublished: boolean;
+    currentBid?: number | null;
+    description: string;
+    id: string;
     imageUrls: Array<string>;
-    currentBid?: null | number;
-    myHighest?: null | number;
+    isCancelled: boolean;
+    isClosed: boolean;
     isHighestBidder?: boolean;
+    isPublished: boolean;
+    minimumPrice: number;
+    myHighest?: number | null;
+    title: string;
 };
 
 export type BidRequest = {
@@ -25,16 +25,16 @@ export type BidRequest = {
 
 export type BidResult = {
     currentBid: number;
-    myHighest: null | number;
     isHighestBidder: boolean;
+    myHighest: number | null;
 };
 
 export type CreateAuctionRequest = {
-    title: string;
-    description: string;
-    minimumPrice: number;
     closureTime: string;
+    description: string;
     isPublished: boolean;
+    minimumPrice: number;
+    title: string;
 };
 
 export type ExtendCloseRequest = {
@@ -43,12 +43,16 @@ export type ExtendCloseRequest = {
 
 export type IFormFile = Blob | File;
 
+export type ImagesForm = {
+    Files?: Array<IFormFile>;
+};
+
 export type LiveEvent = {
-    kind: LiveEventKind;
-    type: LiveEventType;
     auctionId: string;
-    title: null | string;
-    price: null | number;
+    kind: LiveEventKind;
+    price: number | null;
+    title: string | null;
+    type: LiveEventType;
 };
 
 export type LiveEventKind = 'Notification' | 'AuctionUpdated';
@@ -60,34 +64,44 @@ export type LiveEventType = 'Outbid' | 'Won' | 'Cancelled' | 'BidPlaced' | 'Clos
  */
 export type Me = {
     /**
-     * The current user.
-     */
-    userinfo: UserInfo;
-    /**
      * A boolean detailing if the current user can start and manage auctions
      */
     canStartAuctions?: boolean;
+    /**
+     * The current user.
+     */
+    userinfo: UserInfo;
 };
 
+/**
+ * The RFC 8459 problem-details shape the ASP.NET OpenAPI document carries on
+ * every error response. It is part of the published client contract even
+ * though this shell currently answers errors with a plain-text body; the
+ * spec keeps the contract the C# backend advertises.
+ */
 export type ProblemDetails = {
-    type?: null | string;
-    title?: null | string;
-    status?: null | number;
-    detail?: null | string;
-    instance?: null | string;
+    detail?: string | null;
+    instance?: string | null;
+    status?: number | null;
+    title?: string | null;
+    type?: string | null;
 };
 
 export type UpdateAuctionRequest = {
-    title?: null | string;
-    description?: null | string;
-    minimumPrice?: null | number;
-    isPublished?: null | boolean;
+    description?: string | null;
+    isPublished?: boolean | null;
+    minimumPrice?: number | null;
+    title?: string | null;
 };
 
 /**
  * An object describing a current user
  */
 export type UserInfo = {
+    /**
+     * Email address
+     */
+    email?: string | null;
     /**
      * my user id
      */
@@ -97,13 +111,9 @@ export type UserInfo = {
      */
     name: string;
     /**
-     * Email address
-     */
-    email?: null | string;
-    /**
      * Profile picture url
      */
-    profilePictureUrl?: null | string;
+    profilePictureUrl?: string | null;
 };
 
 export type GetApiAuctionsData = {
@@ -115,7 +125,7 @@ export type GetApiAuctionsData = {
 
 export type GetApiAuctionsResponses = {
     /**
-     * OK
+     * The visible auctions
      */
     200: Array<AuctionSummary>;
 };
@@ -131,7 +141,7 @@ export type PostApiAuctionsData = {
 
 export type PostApiAuctionsErrors = {
     /**
-     * Bad Request
+     * The auction request violates an invariant
      */
     400: ProblemDetails;
 };
@@ -140,16 +150,51 @@ export type PostApiAuctionsError = PostApiAuctionsErrors[keyof PostApiAuctionsEr
 
 export type PostApiAuctionsResponses = {
     /**
-     * OK
+     * The new auction id
      */
     200: string;
 };
 
 export type PostApiAuctionsResponse = PostApiAuctionsResponses[keyof PostApiAuctionsResponses];
 
+export type GetApiAuctionsByAuctionIdImagesByImageIdData = {
+    body?: never;
+    path: {
+        /**
+         * The auction the image belongs to
+         */
+        auctionId: string;
+        /**
+         * The image to serve
+         */
+        imageId: string;
+    };
+    query?: never;
+    url: '/api/auctions/{auctionId}/images/{imageId}';
+};
+
+export type GetApiAuctionsByAuctionIdImagesByImageIdErrors = {
+    /**
+     * The auction or image does not exist or is not visible
+     */
+    404: ProblemDetails;
+};
+
+export type GetApiAuctionsByAuctionIdImagesByImageIdError = GetApiAuctionsByAuctionIdImagesByImageIdErrors[keyof GetApiAuctionsByAuctionIdImagesByImageIdErrors];
+
+export type GetApiAuctionsByAuctionIdImagesByImageIdResponses = {
+    /**
+     * The image bytes
+     */
+    200: unknown;
+};
+
 export type GetApiAuctionsByIdData = {
     body?: never;
     path: {
+        /**
+         * The auction to return
+         */
         id: string;
     };
     query?: never;
@@ -158,7 +203,7 @@ export type GetApiAuctionsByIdData = {
 
 export type GetApiAuctionsByIdErrors = {
     /**
-     * Not Found
+     * The auction does not exist or is not published
      */
     404: ProblemDetails;
 };
@@ -167,7 +212,7 @@ export type GetApiAuctionsByIdError = GetApiAuctionsByIdErrors[keyof GetApiAucti
 
 export type GetApiAuctionsByIdResponses = {
     /**
-     * OK
+     * The auction
      */
     200: AuctionSummary;
 };
@@ -177,6 +222,9 @@ export type GetApiAuctionsByIdResponse = GetApiAuctionsByIdResponses[keyof GetAp
 export type PatchApiAuctionsByIdData = {
     body: UpdateAuctionRequest;
     path: {
+        /**
+         * The auction to update
+         */
         id: string;
     };
     query?: never;
@@ -185,7 +233,7 @@ export type PatchApiAuctionsByIdData = {
 
 export type PatchApiAuctionsByIdErrors = {
     /**
-     * Bad Request
+     * The auction does not exist or is closed
      */
     400: ProblemDetails;
 };
@@ -194,16 +242,113 @@ export type PatchApiAuctionsByIdError = PatchApiAuctionsByIdErrors[keyof PatchAp
 
 export type PatchApiAuctionsByIdResponses = {
     /**
-     * No Content
+     * The auction was updated
      */
     204: void;
 };
 
 export type PatchApiAuctionsByIdResponse = PatchApiAuctionsByIdResponses[keyof PatchApiAuctionsByIdResponses];
 
+export type PostApiAuctionsByIdBidData = {
+    body: BidRequest;
+    path: {
+        /**
+         * The auction to bid on
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/auctions/{id}/bid';
+};
+
+export type PostApiAuctionsByIdBidErrors = {
+    /**
+     * The bid violates an invariant
+     */
+    400: ProblemDetails;
+    /**
+     * The auction does not exist or is not published
+     */
+    404: ProblemDetails;
+};
+
+export type PostApiAuctionsByIdBidError = PostApiAuctionsByIdBidErrors[keyof PostApiAuctionsByIdBidErrors];
+
+export type PostApiAuctionsByIdBidResponses = {
+    /**
+     * The resulting bid state
+     */
+    200: BidResult;
+};
+
+export type PostApiAuctionsByIdBidResponse = PostApiAuctionsByIdBidResponses[keyof PostApiAuctionsByIdBidResponses];
+
+export type PostApiAuctionsByIdCancelData = {
+    body?: never;
+    path: {
+        /**
+         * The auction to cancel
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/auctions/{id}/cancel';
+};
+
+export type PostApiAuctionsByIdCancelErrors = {
+    /**
+     * The auction does not exist or is already closed
+     */
+    400: ProblemDetails;
+};
+
+export type PostApiAuctionsByIdCancelError = PostApiAuctionsByIdCancelErrors[keyof PostApiAuctionsByIdCancelErrors];
+
+export type PostApiAuctionsByIdCancelResponses = {
+    /**
+     * The auction was cancelled
+     */
+    204: void;
+};
+
+export type PostApiAuctionsByIdCancelResponse = PostApiAuctionsByIdCancelResponses[keyof PostApiAuctionsByIdCancelResponses];
+
+export type PostApiAuctionsByIdCloseData = {
+    body?: never;
+    path: {
+        /**
+         * The auction to close
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/auctions/{id}/close';
+};
+
+export type PostApiAuctionsByIdCloseErrors = {
+    /**
+     * The auction does not exist or is already closed
+     */
+    400: ProblemDetails;
+};
+
+export type PostApiAuctionsByIdCloseError = PostApiAuctionsByIdCloseErrors[keyof PostApiAuctionsByIdCloseErrors];
+
+export type PostApiAuctionsByIdCloseResponses = {
+    /**
+     * The auction was closed
+     */
+    204: void;
+};
+
+export type PostApiAuctionsByIdCloseResponse = PostApiAuctionsByIdCloseResponses[keyof PostApiAuctionsByIdCloseResponses];
+
 export type PostApiAuctionsByIdExtendCloseData = {
     body: ExtendCloseRequest;
     path: {
+        /**
+         * The auction to extend
+         */
         id: string;
     };
     query?: never;
@@ -212,7 +357,7 @@ export type PostApiAuctionsByIdExtendCloseData = {
 
 export type PostApiAuctionsByIdExtendCloseErrors = {
     /**
-     * Bad Request
+     * The closure time cannot be extended
      */
     400: ProblemDetails;
 };
@@ -221,7 +366,7 @@ export type PostApiAuctionsByIdExtendCloseError = PostApiAuctionsByIdExtendClose
 
 export type PostApiAuctionsByIdExtendCloseResponses = {
     /**
-     * No Content
+     * The closure time was extended
      */
     204: void;
 };
@@ -229,10 +374,11 @@ export type PostApiAuctionsByIdExtendCloseResponses = {
 export type PostApiAuctionsByIdExtendCloseResponse = PostApiAuctionsByIdExtendCloseResponses[keyof PostApiAuctionsByIdExtendCloseResponses];
 
 export type PostApiAuctionsByIdImagesData = {
-    body: {
-        Files?: Array<IFormFile>;
-    };
+    body: ImagesForm;
     path: {
+        /**
+         * The auction to add the images to
+         */
         id: string;
     };
     query?: never;
@@ -241,7 +387,7 @@ export type PostApiAuctionsByIdImagesData = {
 
 export type PostApiAuctionsByIdImagesErrors = {
     /**
-     * Bad Request
+     * The auction does not exist or is closed
      */
     400: ProblemDetails;
 };
@@ -250,7 +396,7 @@ export type PostApiAuctionsByIdImagesError = PostApiAuctionsByIdImagesErrors[key
 
 export type PostApiAuctionsByIdImagesResponses = {
     /**
-     * No Content
+     * The images were added
      */
     204: void;
 };
@@ -260,7 +406,13 @@ export type PostApiAuctionsByIdImagesResponse = PostApiAuctionsByIdImagesRespons
 export type DeleteApiAuctionsByIdImagesByImageIdData = {
     body?: never;
     path: {
+        /**
+         * The auction the image belongs to
+         */
         id: string;
+        /**
+         * The image to remove
+         */
         imageId: string;
     };
     query?: never;
@@ -269,7 +421,7 @@ export type DeleteApiAuctionsByIdImagesByImageIdData = {
 
 export type DeleteApiAuctionsByIdImagesByImageIdErrors = {
     /**
-     * Bad Request
+     * The image does not belong to the auction
      */
     400: ProblemDetails;
 };
@@ -278,123 +430,12 @@ export type DeleteApiAuctionsByIdImagesByImageIdError = DeleteApiAuctionsByIdIma
 
 export type DeleteApiAuctionsByIdImagesByImageIdResponses = {
     /**
-     * No Content
+     * The image was removed
      */
     204: void;
 };
 
 export type DeleteApiAuctionsByIdImagesByImageIdResponse = DeleteApiAuctionsByIdImagesByImageIdResponses[keyof DeleteApiAuctionsByIdImagesByImageIdResponses];
-
-export type PostApiAuctionsByIdCloseData = {
-    body?: never;
-    path: {
-        id: string;
-    };
-    query?: never;
-    url: '/api/auctions/{id}/close';
-};
-
-export type PostApiAuctionsByIdCloseErrors = {
-    /**
-     * Bad Request
-     */
-    400: ProblemDetails;
-};
-
-export type PostApiAuctionsByIdCloseError = PostApiAuctionsByIdCloseErrors[keyof PostApiAuctionsByIdCloseErrors];
-
-export type PostApiAuctionsByIdCloseResponses = {
-    /**
-     * No Content
-     */
-    204: void;
-};
-
-export type PostApiAuctionsByIdCloseResponse = PostApiAuctionsByIdCloseResponses[keyof PostApiAuctionsByIdCloseResponses];
-
-export type PostApiAuctionsByIdCancelData = {
-    body?: never;
-    path: {
-        id: string;
-    };
-    query?: never;
-    url: '/api/auctions/{id}/cancel';
-};
-
-export type PostApiAuctionsByIdCancelErrors = {
-    /**
-     * Bad Request
-     */
-    400: ProblemDetails;
-};
-
-export type PostApiAuctionsByIdCancelError = PostApiAuctionsByIdCancelErrors[keyof PostApiAuctionsByIdCancelErrors];
-
-export type PostApiAuctionsByIdCancelResponses = {
-    /**
-     * No Content
-     */
-    204: void;
-};
-
-export type PostApiAuctionsByIdCancelResponse = PostApiAuctionsByIdCancelResponses[keyof PostApiAuctionsByIdCancelResponses];
-
-export type PostApiAuctionsByIdBidData = {
-    body: BidRequest;
-    path: {
-        id: string;
-    };
-    query?: never;
-    url: '/api/auctions/{id}/bid';
-};
-
-export type PostApiAuctionsByIdBidErrors = {
-    /**
-     * Bad Request
-     */
-    400: ProblemDetails;
-    /**
-     * Not Found
-     */
-    404: ProblemDetails;
-};
-
-export type PostApiAuctionsByIdBidError = PostApiAuctionsByIdBidErrors[keyof PostApiAuctionsByIdBidErrors];
-
-export type PostApiAuctionsByIdBidResponses = {
-    /**
-     * OK
-     */
-    200: BidResult;
-};
-
-export type PostApiAuctionsByIdBidResponse = PostApiAuctionsByIdBidResponses[keyof PostApiAuctionsByIdBidResponses];
-
-export type GetApiAuctionsByAuctionIdImagesByImageIdData = {
-    body?: never;
-    path: {
-        auctionId: string;
-        imageId: string;
-    };
-    query?: never;
-    url: '/api/auctions/{auctionId}/images/{imageId}';
-};
-
-export type GetApiAuctionsByAuctionIdImagesByImageIdErrors = {
-    /**
-     * Not Found
-     */
-    404: ProblemDetails;
-};
-
-export type GetApiAuctionsByAuctionIdImagesByImageIdError = GetApiAuctionsByAuctionIdImagesByImageIdErrors[keyof GetApiAuctionsByAuctionIdImagesByImageIdErrors];
-
-export type GetApiAuctionsByAuctionIdImagesByImageIdResponses = {
-    /**
-     * OK
-     */
-    200: unknown;
-};
 
 export type GetApiEventsStreamData = {
     body?: never;
@@ -424,6 +465,9 @@ export type GetApiEventsStreamResponse = GetApiEventsStreamResponses[keyof GetAp
 export type GetApiProfilepicturesByIdData = {
     body?: never;
     path: {
+        /**
+         * The profile picture to serve
+         */
         id: string;
     };
     query?: never;
@@ -432,7 +476,7 @@ export type GetApiProfilepicturesByIdData = {
 
 export type GetApiProfilepicturesByIdErrors = {
     /**
-     * Not Found
+     * The picture does not exist
      */
     404: ProblemDetails;
 };
@@ -441,7 +485,7 @@ export type GetApiProfilepicturesByIdError = GetApiProfilepicturesByIdErrors[key
 
 export type GetApiProfilepicturesByIdResponses = {
     /**
-     * OK
+     * The picture bytes
      */
     200: unknown;
 };
@@ -455,7 +499,7 @@ export type GetApiUserinfoMeData = {
 
 export type GetApiUserinfoMeResponses = {
     /**
-     * OK
+     * The currently signed in user
      */
     200: Me;
 };

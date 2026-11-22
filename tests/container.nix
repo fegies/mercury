@@ -140,14 +140,14 @@ in
       # Environment shared by both runs below (plain + read-only rootfs).
       env = (
         # The mock IdP is http-only; the backend refuses plain-HTTP OIDC
-        # authorities outside the Development environment (the production
+        # authorities outside the development environment (the production
         # posture this image otherwise enforces).
-        "-e 'ASPNETCORE_ENVIRONMENT=Development' "
-        + "-e 'ConnectionStrings__DefaultConnection=Host=127.0.0.1;Port=5432;Database=mercury;Username=mercury;Password=mercury' "
-        + "-e 'OidcConfig__AuthorityUrl=http://127.0.0.1:9400' "
-        + "-e 'OidcConfig__ClientId=mercury' "
-        + "-e 'OidcConfig__ClientSecret=mercury' "
-        + "-e 'OidcConfig__ProviderType=Generic' "
+        "-e 'MERCURY_ENVIRONMENT=development' "
+        + "-e 'MERCURY_DATABASE_URL=postgres://mercury:mercury@127.0.0.1:5432/mercury' "
+        + "-e 'MERCURY_OIDC_AUTHORITY_URL=http://127.0.0.1:9400' "
+        + "-e 'MERCURY_OIDC_CLIENT_ID=mercury' "
+        + "-e 'MERCURY_OIDC_CLIENT_SECRET=mercury' "
+        + "-e 'MERCURY_OIDC_PROVIDER_TYPE=generic' "
       )
 
       # Plain run: the image is fully rootless (User=1000) — no extra
@@ -259,7 +259,7 @@ in
 
       # The recommended production posture: read-only root filesystem. The
       # image is prepared for it — nginx temp paths live under /tmp and
-      # everything stateful (uploaded images, ASP.NET scratch and
+      # everything stateful (uploaded images, service scratch and
       # DataProtection keys) lives in the /var/lib/mercury volume.
       mercury.succeed(f"{pod} stop -t 40 mercury")
       mercury.wait_for_closed_port(8080)

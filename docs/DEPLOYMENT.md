@@ -2,7 +2,7 @@
 
 Project Mercury ships as a **single, fully rootless OCI container image**
 built with Nix. One image contains everything: the SvelteKit frontend, the
-ASP.NET Core backend, and an nginx reverse proxy — started by a small
+Rust (axum) webshell backend, and an nginx reverse proxy — started by a small
 entrypoint script under **tini** (PID 1); every process runs as the
 unprivileged user `mercury` (uid 1000). TLS is terminated upstream, uploaded
 images live in a dedicated volume, and all configuration is passed via
@@ -18,8 +18,8 @@ environment variables.
             │                          ┌────────────────────┴───────────────┐  │
             │   / (UI, static assets)  │          /api/ (incl. signin-oidc)  │  │
             │                          ▼                                     ▼  │
-            │              SvelteKit node server                 ASP.NET Core │
-            │              (127.0.0.1:3000)                      (127.0.0.1:5023)│
+            │              SvelteKit node server              Rust webshell │
+            │              (127.0.0.1:3000)                (127.0.0.1:5023)│
             │                                                                │
             │  tini (PID 1) + entrypoint: starts all three services;         │
             │  if one dies, the others are stopped and the container exits   │
@@ -95,11 +95,11 @@ special flags:
 podman run -d --restart=on-failure --name mercury \
   -p 8080:8080 \
   -v mercury-images:/var/lib/mercury \
-  -e 'ConnectionStrings__DefaultConnection=Host=postgres.internal;Port=5432;Database=mercury;Username=mercury;Password=CHANGE_ME' \
-  -e 'OidcConfig__AuthorityUrl=https://sso.example.org' \
-  -e 'OidcConfig__ClientId=mercury' \
-  -e 'OidcConfig__ClientSecret=CHANGE_ME' \
-  -e 'OidcConfig__ProviderType=Zitadel|Entra|Generic' \
+  -e 'MERCURY_DATABASE_URL=postgres://mercury:CHANGE_ME@postgres.internal:5432/mercury' \
+  -e 'MERCURY_OIDC_AUTHORITY_URL=https://sso.example.org' \
+  -e 'MERCURY_OIDC_CLIENT_ID=mercury' \
+  -e 'MERCURY_OIDC_CLIENT_SECRET=CHANGE_ME' \
+  -e 'MERCURY_OIDC_PROVIDER_TYPE=Zitadel|Entra|Generic' \
   mercury:0.0.1
 ```
 
@@ -118,7 +118,7 @@ Rootless notes:
   container's uid 1000 your own host uid (then a host-side directory owned
   by you works directly).
 
-`ConnectionStrings__DefaultConnection` and the `OidcConfig__*` variables are
+`MERCURY_DATABASE_URL` and the `MERCURY_OIDC_*` variables are
 the only required ones; everything else has sane defaults. The container has
 no built-in file-based secret loading — inject secrets as plain environment
 variables via your orchestrator's secret mechanism (docker secrets must be
@@ -127,28 +127,34 @@ materialised into env by the runner, e.g. `env_file` in compose, or
 
 ## Configuration reference
 
-All variables are .NET-style `Section__Key` environment variables, read by
-the backend (or, where noted, the frontend/infrastructure).
+All variables are `MERCURY_*` environment variables, read by the backend (or,
+where noted, the frontend/infrastructure).
 
 ### PostgreSQL connection string (required)
 
-`ConnectionStrings__DefaultConnection` — standard **Npgsql** connection
-string format (`key=value` pairs separated by `;`):
+`MERCURY_DATABASE_URL` — a **PostgreSQL URL** (`postgres://`) or the libpq
+keyword/value form:
 
-| Parameter    | Meaning                                    | Notes                                          |
-| ------------ | ------------------------------------------ | ---------------------------------------------- |
-| `Host`       | Postgres hostname or IP                    | Use a **TCP** host from inside the container   |
-| `Port`       | Postgres port                              | `5432` by default                              |
-| `Database`   | Database name                              | Must already exist (create it before first run)|
-| `Username`   | Role name                                  |                                                |
-| `Password`   | Role password                              |                                                |
-| `SSL Mode`   | TLS to the database                        | e.g. `Require` for remote databases            |
+| Part            | Meaning                                    | Notes                                          |
+| --------------- | ------------------------------------------ | ---------------------------------------------- |
+| `user:password` | Role name and password                     | Password omitted for trust auth                |
+| `host`          | Postgres hostname or IP                    | Use a **TCP** host from inside the container   |
+| `port`          | Postgres port                              | `5432` by default                              |
+| path            | Database name                              | Must already exist (create it before first run)|
+| `?sslmode=`     | TLS to the database                        | e.g. `sslmode=require` for remote databases    |
 
 Examples:
 
 ```
-Host=postgres.internal;Port=5432;Database=mercury;Username=mercury;Password=secret
-Host=10.0.0.5;Port=5432;Database=mercury;Username=mercury;Password=secret;SSL Mode=Require
+postgres://mercury:secret@postgres.internal:5432/mercury
+postgres://mercury:secret@10.0.0.5:5432/mercury?sslmode=require
+```
+
+A Unix-socket database is addressed through the `host` query parameter (the
+value is the socket directory), e.g. the devenv development database:
+
+```
+postgres://<user>@/mercury?host=/path/to/.devenv/run/postgres&port=5432
 ```
 
 Notes:
@@ -164,12 +170,12 @@ Notes:
 
 ### OIDC / authentication (required)
 
-| Variable                     | Meaning                                    | Default  |
-| ---------------------------- | ------------------------------------------ | -------- |
-| `OidcConfig__AuthorityUrl`   | OIDC issuer root URL (no `.well-known/…`)  | —        |
-| `OidcConfig__ClientId`       | Client id of this app registration         | —        |
-| `OidcConfig__ClientSecret`   | Client secret                              | —        |
-| `OidcConfig__ProviderType`   | `Zitadel`, `Entra` or `Generic`            | — (required choice, no default) |
+| Variable                        | Meaning                                    | Default  |
+| ------------------------------- | ------------------------------------------ | -------- |
+| `MERCURY_OIDC_AUTHORITY_URL`    | OIDC issuer root URL (no `.well-known/…`)  | —        |
+| `MERCURY_OIDC_CLIENT_ID`        | Client id of this app registration         | —        |
+| `MERCURY_OIDC_CLIENT_SECRET`    | Client secret                              | —        |
+| `MERCURY_OIDC_PROVIDER_TYPE`    | `Zitadel`, `Entra` or `Generic`            | — (required choice, no default) |
 
 For the `Entra` provider, admins are granted the Admin role through an app
 role on the app registration: define an app role with the value `role.admin`
@@ -184,10 +190,11 @@ which the container routes to the backend via its `/api/` location. Register
 well: the UI's "sign out of SSO" action performs RP-initiated logout
 against that address (a plain logout only clears the local cookie).
 
-The authority must use **HTTPS**: outside the `Development` environment the
-backend refuses to start with a plain-HTTP `OidcConfig__AuthorityUrl` (this
-is the supported escape hatch for test environments with a local mock IdP),
-and OIDC metadata over TLS is always enforced there.
+The authority must use **HTTPS**: outside the `MERCURY_ENVIRONMENT=development`
+backend the container refuses to start with a plain-HTTP
+`MERCURY_OIDC_AUTHORITY_URL` (this is the supported escape hatch for test
+environments with a local mock IdP), and OIDC metadata over TLS is always
+enforced there.
 
 #### Sessions
 
@@ -211,30 +218,25 @@ users), so users who are actively working rarely notice it. Consequences:
 
 | Variable                              | Meaning                                              | Default                    |
 | ------------------------------------- | ---------------------------------------------------- | -------------------------- |
-| `AuctionConfig__MinBidIncrement`      | Minimum over-bid amount                              | `0.50`                     |
-| `ASPNETCORE_ENVIRONMENT`              | .NET environment (keep `Production` in deployment)   | `Production` (set by image)|
-| `ForwardedConfig__TrustedProxies__0…` | Extra proxy IPs (one per index) whose `X-Forwarded-*` headers the backend trusts beyond the container's internal proxy | (loopback only) |
-| `ImageStorage__BasePath`              | Image storage directory (advanced; see volume)       | `/var/lib/mercury/data/images` (set by image) |
+| `MERCURY_AUCTION_MIN_BID_INCREMENT`   | Minimum over-bid amount                              | `0.50`                     |
+| `MERCURY_ENVIRONMENT`                 | `development` or `production` (keep `production` in deployment) | `production` (set by image)|
+| `MERCURY_TRUSTED_PROXIES`             | Comma-separated proxy IPs whose `X-Forwarded-*` headers the backend trusts beyond the container's internal proxy | (loopback only) |
+| `MERCURY_IMAGE_STORAGE_BASE_PATH`     | Image storage directory (advanced; see volume)       | `/var/lib/mercury/data/images` (set by image) |
 | `MERCURY_BACKEND_URL`                 | Where the frontend's SSR code reaches the backend API. The image sets it to the container-internal backend, so SSR never dials the public origin | `http://127.0.0.1:5023` (set by image) |
 
 Example — TLS terminator running on a fixed address in front of the
 container:
 
 ```
-ForwardedConfig__TrustedProxies__0=10.0.0.5
-ForwardedConfig__TrustedProxies__1=10.0.0.6
+MERCURY_TRUSTED_PROXIES=10.0.0.5,10.0.0.6
 ```
-
-One IP per indexed variable — a comma-separated single value (e.g.
-`ForwardedConfig__TrustedProxies=10.0.0.5,10.0.0.6`) is not supported and
-would silently bind to an empty list.
 
 **Rate limiting does not depend on this list.** Authenticated requests are
 throttled per user (a fixed-window budget keyed on the user's id, shared
 across all endpoints); anonymous requests are not throttled.
-`ForwardedConfig__TrustedProxies__N` only restores the real client IP (plus
-scheme/host) for redirects, OIDC and logging — the throttle buckets are
-keyed on the authenticated user, not on the client address.
+`MERCURY_TRUSTED_PROXIES` only restores the real client IP (plus scheme/host)
+for redirects, OIDC and logging — the throttle buckets are keyed on the
+authenticated user, not on the client address.
 
 ## Data volume
 
@@ -285,14 +287,14 @@ proxy). The contract:
    (`MERCURY_BACKEND_URL`, set by the image), so the container does **not**
    need to be able to reach its own public hostname, and they preserve the
    client's `X-Forwarded-For` so the backend sees the real client address.
-4. **ASP.NET backend**: `ForwardedHeadersMiddleware` re-derives scheme, host
-   and client IP, keeping OIDC redirect URIs and cookies correct. The
+4. **Rust webshell backend**: re-derives scheme, host and client IP from the
+   forwarded headers, keeping OIDC redirect URIs and cookies correct. The
    container's nginx (loopback) is trusted out of the box. With the
    pass-through contract above, no further configuration is needed for a
-   single TLS terminator; `ForwardedConfig__TrustedProxies__N` is only
-   required when an upstream hop *appends* its own address to
-   `X-Forwarded-For` (e.g. a managed load balancer you cannot configure to
-   strip client-supplied values).
+   single TLS terminator; `MERCURY_TRUSTED_PROXIES` is only required when an
+   upstream hop *appends* its own address to `X-Forwarded-For` (e.g. a
+   managed load balancer you cannot configure to strip client-supplied
+   values).
 
 Do **not** send `X-Forwarded-*` headers from untrusted clients directly to
 the container port — only the TLS terminator should reach it.
@@ -391,7 +393,7 @@ server {
 
     # ---- Uploads ------------------------------------------------------------
     # Image uploads traverse this proxy as well; keep in sync with the
-    # container (nginx 30m, SvelteKit BODY_SIZE_LIMIT=30M, ASP.NET 30 MB).
+    # container (nginx 30m, SvelteKit BODY_SIZE_LIMIT=30M, backend 30 MiB).
     client_max_body_size 30m;
 
     # ---- Proxying ------------------------------------------------------------
@@ -448,10 +450,10 @@ podman run -d --restart=on-failure --name mercury \
 ```
 
 Everything stateful already lives outside the root filesystem: nginx keeps
-its temp files under `/tmp` (the `--tmpfs /tmp` mount), ASP.NET's scratch
-space and DataProtection keys live in the `/var/lib/mercury` volume, and so
-do the uploaded images. The smoke test
-(`nix build .#tests.<system>.container`) runs this exact configuration.
+its temp files under `/tmp` (the `--tmpfs /tmp` mount), and the uploaded
+images and service scratch space live in the `/var/lib/mercury` volume. The
+smoke test (`nix build .#tests.<system>.container`) runs this exact
+configuration.
 
 ## Health, logs, shutdown
 

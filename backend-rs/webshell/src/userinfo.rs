@@ -12,19 +12,28 @@ use crate::auth::{is_admin, session_roles, CurrentUser};
 use crate::error::WebshellError;
 use crate::state::AppState;
 
+/// An object describing a current user
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UserInfo {
+    /// my user id
     pub id: String,
+    /// display name
     pub name: String,
+    /// Email address
     pub email: Option<String>,
+    /// Profile picture url
     pub profile_picture_url: Option<String>,
 }
 
+/// An object describing the current user.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Me {
+    /// The current user.
     pub userinfo: UserInfo,
+    /// A boolean detailing if the current user can start and manage auctions
+    #[schema(required = false)]
     pub can_start_auctions: bool,
 }
 
@@ -40,12 +49,13 @@ pub fn map_me(user_id: Uuid, user: &UserState, roles: &[String]) -> Me {
     }
 }
 
+/// Return information about the currently signed in user.
 #[utoipa::path(
     get,
     path = "/api/userinfo/me",
+    tag = "UserInfo",
     responses(
         (status = 200, description = "The currently signed in user", body = Me),
-        (status = 403, description = "No signed-in user or the user does not exist"),
     )
 )]
 pub async fn me(

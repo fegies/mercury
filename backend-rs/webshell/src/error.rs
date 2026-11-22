@@ -1,7 +1,23 @@
 use appcore::evaluators::InvariantViolation;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
 use wellspring::EvalError;
+
+/// The RFC 8459 problem-details shape the ASP.NET OpenAPI document carries on
+/// every error response. It is part of the published client contract even
+/// though this shell currently answers errors with a plain-text body; the
+/// spec keeps the contract the C# backend advertises.
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemDetails {
+    pub r#type: Option<String>,
+    pub title: Option<String>,
+    pub status: Option<i32>,
+    pub detail: Option<String>,
+    pub instance: Option<String>,
+}
 
 #[derive(Debug)]
 pub enum WebshellError {

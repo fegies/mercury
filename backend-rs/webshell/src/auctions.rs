@@ -22,7 +22,7 @@ use uuid::Uuid;
 use wellspring_store_postgres::PostgresStore;
 
 use crate::auth::{AdminUser, CurrentUser, is_admin, session_roles};
-use crate::error::WebshellError;
+use crate::error::{ProblemDetails, WebshellError};
 use crate::state::AppState;
 use crate::store::{drive_local, open_object};
 
@@ -89,12 +89,27 @@ pub struct BidRequest {
     pub maximum_amount: Decimal,
 }
 
+// Schema documentation for the multipart images endpoint. The struct names
+// mirror the C# contract so the generated client keeps the IFormFile type.
+#[derive(ToSchema)]
+#[serde(rename_all = "PascalCase")]
+pub struct ImagesForm {
+    #[schema(required = false)]
+    pub files: Vec<IFormFile>,
+}
+
+#[derive(ToSchema)]
+#[schema(value_type = String, format = Binary)]
+pub struct IFormFile(());
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = BidResult)]
 pub struct BidResultDto {
     #[serde(with = "rust_decimal::serde::float")]
     pub current_bid: Decimal,
     #[serde(with = "rust_decimal::serde::float_option")]
+    #[schema(required)]
     pub my_highest: Option<Decimal>,
     pub is_highest_bidder: bool,
 }
@@ -111,6 +126,7 @@ impl From<BidResult> for BidResultDto {
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+#[schema(as = AuctionSummary)]
 pub struct AuctionSummaryDto {
     pub id: Uuid,
     pub title: String,
@@ -127,6 +143,7 @@ pub struct AuctionSummaryDto {
     pub current_bid: Option<Decimal>,
     #[serde(with = "rust_decimal::serde::float_option")]
     pub my_highest: Option<Decimal>,
+    #[schema(required = false)]
     pub is_highest_bidder: bool,
 }
 
@@ -149,13 +166,15 @@ impl From<AuctionSummary> for AuctionSummaryDto {
     }
 }
 
+/// Creates a new auction and returns its id.
 #[utoipa::path(
     post,
     path = "/api/auctions",
+    tag = "Auction",
     request_body = CreateAuctionRequest,
     responses(
-        (status = 200, description = "The new auction id", body = Uuid),
-        (status = 400, description = "The auction request violates an invariant"),
+        (status = 200, description = "The new auction id", content_type = "application/json", body = Uuid),
+        (status = 400, description = "The auction request violates an invariant", body = ProblemDetails),
     )
 )]
 pub async fn create_auction(
@@ -181,13 +200,16 @@ pub async fn create_auction(
     Ok(Json(created))
 }
 
+/// Updates the mutable fields of an auction. Closed auctions cannot be updated. The closure time is updated via a dedicated extension endpoint below.
 #[utoipa::path(
     patch,
     path = "/api/auctions/{id}",
+    tag = "Auction",
+    params(("id" = Uuid, Path, description = "The auction to update")),
     request_body = UpdateAuctionRequest,
     responses(
         (status = 204, description = "The auction was updated"),
-        (status = 400, description = "The auction does not exist or is closed"),
+        (status = 400, description = "The auction does not exist or is closed", body = ProblemDetails),
     )
 )]
 pub async fn update_auction(
@@ -212,13 +234,16 @@ pub async fn update_auction(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Extends the closure time of an open auction. The new closure time must be later than the current one; the closure date can only be moved further out, never closer.
 #[utoipa::path(
     post,
     path = "/api/auctions/{id}/extend-close",
+    tag = "Auction",
+    params(("id" = Uuid, Path, description = "The auction to extend")),
     request_body = ExtendCloseRequest,
     responses(
         (status = 204, description = "The closure time was extended"),
-        (status = 400, description = "The closure time cannot be extended"),
+        (status = 400, description = "The closure time cannot be extended", body = ProblemDetails),
     )
 )]
 pub async fn extend_close(
@@ -240,17 +265,19 @@ pub async fn extend_close(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Adds new images to an existing auction.
 #[utoipa::path(
     post,
     path = "/api/auctions/{id}/images",
+    tag = "Auction",
     params(("id" = Uuid, Path, description = "The auction to add the images to")),
     request_body(
+        content = ImagesForm,
         content_type = "multipart/form-data",
-        description = "The image files, sent as one or more 'Files' form fields"
     ),
     responses(
         (status = 204, description = "The images were added"),
-        (status = 400, description = "The auction does not exist or is closed"),
+        (status = 400, description = "The auction does not exist or is closed", body = ProblemDetails),
     )
 )]
 pub async fn upload_images(
@@ -323,16 +350,18 @@ async fn delete_stored_images(state: &AppState, image_refs: &[AuctionImageRef]) 
     }
 }
 
+/// Removes an image from an auction.
 #[utoipa::path(
     delete,
-    path = "/api/auctions/{id}/images/{image_id}",
+    path = "/api/auctions/{id}/images/{imageId}",
+    tag = "Auction",
     params(
         ("id" = Uuid, Path, description = "The auction the image belongs to"),
-        ("image_id" = Uuid, Path, description = "The image to remove"),
+        ("imageId" = Uuid, Path, description = "The image to remove"),
     ),
     responses(
         (status = 204, description = "The image was removed"),
-        (status = 400, description = "The image does not belong to the auction"),
+        (status = 400, description = "The image does not belong to the auction", body = ProblemDetails),
     )
 )]
 pub async fn remove_image(
@@ -353,13 +382,15 @@ pub async fn remove_image(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Closes an auction permanently.
 #[utoipa::path(
     post,
     path = "/api/auctions/{id}/close",
+    tag = "Auction",
     params(("id" = Uuid, Path, description = "The auction to close")),
     responses(
         (status = 204, description = "The auction was closed"),
-        (status = 400, description = "The auction does not exist or is already closed"),
+        (status = 400, description = "The auction does not exist or is already closed", body = ProblemDetails),
     )
 )]
 pub async fn close_auction(
@@ -384,13 +415,15 @@ pub async fn close_auction(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Cancels an open auction. The auction is closed permanently without a winner.
 #[utoipa::path(
     post,
     path = "/api/auctions/{id}/cancel",
+    tag = "Auction",
     params(("id" = Uuid, Path, description = "The auction to cancel")),
     responses(
         (status = 204, description = "The auction was cancelled"),
-        (status = 400, description = "The auction does not exist or is already closed"),
+        (status = 400, description = "The auction does not exist or is already closed", body = ProblemDetails),
     )
 )]
 pub async fn cancel_auction(
@@ -407,9 +440,11 @@ pub async fn cancel_auction(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
+/// Lists all auctions.
 #[utoipa::path(
     get,
     path = "/api/auctions",
+    tag = "Auction",
     responses(
         (status = 200, description = "The visible auctions", body = [AuctionSummaryDto]),
     )
@@ -444,13 +479,15 @@ pub async fn list_auctions(
     Ok(Json(summaries))
 }
 
+/// Returns a single auction by id.
 #[utoipa::path(
     get,
     path = "/api/auctions/{id}",
+    tag = "Auction",
     params(("id" = Uuid, Path, description = "The auction to return")),
     responses(
         (status = 200, description = "The auction", body = AuctionSummaryDto),
-        (status = 404, description = "The auction does not exist or is not published"),
+        (status = 404, description = "The auction does not exist or is not published", body = ProblemDetails),
     )
 )]
 pub async fn get_auction(
@@ -468,13 +505,17 @@ pub async fn get_auction(
     Ok(Json(AuctionSummaryDto::from(summary)))
 }
 
+/// Places a maximum bid on an auction and returns the resulting bid state.
 #[utoipa::path(
     post,
     path = "/api/auctions/{id}/bid",
+    tag = "Auction",
+    params(("id" = Uuid, Path, description = "The auction to bid on")),
     request_body = BidRequest,
     responses(
         (status = 200, description = "The resulting bid state", body = BidResultDto),
-        (status = 400, description = "The bid violates an invariant"),
+        (status = 400, description = "The bid violates an invariant", body = ProblemDetails),
+        (status = 404, description = "The auction does not exist or is not published", body = ProblemDetails),
     )
 )]
 pub async fn place_bid(
@@ -500,16 +541,18 @@ pub async fn place_bid(
     Ok(Json(BidResultDto::from(result)))
 }
 
+/// Serves an auction image by id. The image must belong to the auction in the URL; images of unpublished auctions are only visible to admins.
 #[utoipa::path(
     get,
-    path = "/api/auctions/{id}/images/{image_id}",
+    path = "/api/auctions/{auctionId}/images/{imageId}",
+    tag = "Auction",
     params(
-        ("id" = Uuid, Path, description = "The auction the image belongs to"),
-        ("image_id" = Uuid, Path, description = "The image to serve"),
+        ("auctionId" = Uuid, Path, description = "The auction the image belongs to"),
+        ("imageId" = Uuid, Path, description = "The image to serve"),
     ),
     responses(
         (status = 200, description = "The image bytes"),
-        (status = 404, description = "The auction or image does not exist or is not visible"),
+        (status = 404, description = "The auction or image does not exist or is not visible", body = ProblemDetails),
     )
 )]
 pub async fn serve_image(
@@ -531,13 +574,15 @@ pub async fn serve_image(
     serve_blob(state.image_storage.as_ref(), IMAGE_AREA, image_id).await
 }
 
+/// Serves a profile picture by id.
 #[utoipa::path(
     get,
     path = "/api/profilepictures/{id}",
+    tag = "ProfilePicture",
     params(("id" = Uuid, Path, description = "The profile picture to serve")),
     responses(
         (status = 200, description = "The picture bytes"),
-        (status = 404, description = "The picture does not exist"),
+        (status = 404, description = "The picture does not exist", body = ProblemDetails),
     )
 )]
 pub async fn profile_picture(

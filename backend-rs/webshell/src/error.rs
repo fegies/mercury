@@ -68,13 +68,23 @@ impl IntoResponse for WebshellError {
             Self::TooManyRequests(message) => (StatusCode::TOO_MANY_REQUESTS, message),
             Self::Internal(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
         };
-        let mut response = match message {
-            Some(message) => (
+
+        // Client-facing 500s stay empty (the C# unhandled-exception path
+        // returns a bare status): internal messages can carry connection
+        // strings and paths. They go to the log instead.
+        let mut response = match (status, message) {
+            (StatusCode::INTERNAL_SERVER_ERROR, message) => {
+                if let Some(message) = &message {
+                    tracing::error!("internal error: {message}");
+                }
+                Response::default()
+            }
+            (_, Some(message)) => (
                 [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
                 message,
             )
                 .into_response(),
-            None => Response::default(),
+            (_, None) => Response::default(),
         };
         *response.status_mut() = status;
         response
@@ -115,14 +125,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn internal_error_maps_to_500_with_message() {
+    async fn internal_error_maps_to_an_empty_500_body() {
         let response = WebshellError::Internal(Some("disk full".into())).into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(
-            response.headers().get(header::CONTENT_TYPE).unwrap(),
-            "text/plain; charset=utf-8"
-        );
-        assert_eq!(body(response).await, "disk full");
+        assert!(response.headers().get(header::CONTENT_TYPE).is_none());
+        assert!(body(response).await.is_empty());
     }
 
     #[test]
@@ -144,7 +151,7 @@ mod tests {
         )))
         .into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert_eq!(body(response).await, "db down");
+        assert!(body(response).await.is_empty());
     }
 
     #[tokio::test]

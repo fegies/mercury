@@ -8,7 +8,7 @@ use tower_sessions_cookie_store::{
     CookieSessionConfig, CookieSessionManagerLayer, SameSite, SignedCookie,
 };
 
-use crate::config::Environment;
+use crate::config::{AppConfig, Environment};
 use crate::error::WebshellError;
 
 pub use tower_sessions::Session;
@@ -36,6 +36,28 @@ pub fn session_layer(key: Key, environment: Environment) -> CookieSessionManager
             .with_same_site(SameSite::Lax)
             .with_secure(environment != Environment::Development),
     )
+}
+
+// Production requires a stable configured key so sessions survive restarts
+// and replicas agree; development may fall back to an ephemeral one.
+pub fn signing_key(config: &AppConfig) -> Key {
+    match &config.session_signing_key {
+        Some(hex) => {
+            let mut bytes = [0u8; 64];
+            for (index, pair) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+                let hi = (pair[0] as char).to_digit(16).expect("validated hex") as u8;
+                let lo = (pair[1] as char).to_digit(16).expect("validated hex") as u8;
+                bytes[index] = (hi << 4) | lo;
+            }
+            Key::from(&bytes)
+        }
+        None => {
+            tracing::warn!(
+                "MERCURY_SESSION_SIGNING_KEY not set; sessions reset on restart"
+            );
+            Key::generate()
+        }
+    }
 }
 
 async fn stored_expiry(session: &Session) -> Option<Expiry> {

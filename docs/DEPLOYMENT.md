@@ -176,6 +176,7 @@ Notes:
 | `MERCURY_OIDC_CLIENT_ID`        | Client id of this app registration         | —        |
 | `MERCURY_OIDC_CLIENT_SECRET`    | Client secret                              | —        |
 | `MERCURY_OIDC_PROVIDER_TYPE`    | `Zitadel`, `Entra` or `Generic`            | — (required choice, no default) |
+| `MERCURY_SESSION_SIGNING_KEY`   | 128 hex characters (64 bytes) signing the session cookie | — (required outside development; ephemeral in development) |
 
 For the `Entra` provider, admins are granted the Admin role through an app
 role on the app registration: define an app role with the value `role.admin`

@@ -33,7 +33,8 @@ pub use state::AppState;
 const MAX_BODY_SIZE: usize = 30 * 1024 * 1024;
 
 pub fn build_router(state: AppState) -> Router {
-    build_router_with_session_key(state, Key::generate())
+    let key = session::signing_key(&state.config);
+    build_router_with_session_key(state, key)
 }
 
 pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
@@ -99,6 +100,7 @@ mod tests {
             },
             image_storage_base_path: "data/images".to_string(),
             auction_config: AuctionConfig::default(),
+            session_signing_key: None,
         }
     }
 

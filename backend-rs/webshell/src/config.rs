@@ -50,6 +50,7 @@ pub struct AppConfig {
     pub oidc: OidcConfig,
     pub image_storage_base_path: String,
     pub auction_config: AuctionConfig,
+    pub session_signing_key: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -64,6 +65,7 @@ pub struct RawConfig<'a> {
     pub oidc_client_id: Option<&'a str>,
     pub oidc_client_secret: Option<&'a str>,
     pub oidc_provider_type: Option<&'a str>,
+    pub session_signing_key: Option<&'a str>,
 }
 
 impl AppConfig {
@@ -83,6 +85,7 @@ impl AppConfig {
             oidc_client_id: std::env::var("MERCURY_OIDC_CLIENT_ID").ok().as_deref(),
             oidc_client_secret: std::env::var("MERCURY_OIDC_CLIENT_SECRET").ok().as_deref(),
             oidc_provider_type: std::env::var("MERCURY_OIDC_PROVIDER_TYPE").ok().as_deref(),
+            session_signing_key: std::env::var("MERCURY_SESSION_SIGNING_KEY").ok().as_deref(),
         })
     }
 
@@ -175,6 +178,21 @@ impl AppConfig {
             },
         };
 
+        let session_signing_key = match raw
+            .session_signing_key
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => decode_signing_key(value)?,
+            None if environment == Environment::Production => {
+                return Err(
+                    "MERCURY_SESSION_SIGNING_KEY is required outside development. Set it to 128 hex characters (64 bytes); sessions reset on restart otherwise."
+                        .into(),
+                );
+            }
+            None => None,
+        };
+
         Ok(Self {
             bind_addr,
             database_url: database_url.to_string(),
@@ -188,8 +206,21 @@ impl AppConfig {
             },
             image_storage_base_path,
             auction_config,
+            session_signing_key,
         })
     }
+}
+
+// The signing key is 64 bytes so it can seed both HMAC keys the cookie
+// store derives (authentication + encryption), matching the C#
+// DataProtection key size. Stays unlogged: AppConfig has no Debug derive.
+fn decode_signing_key(value: &str) -> Result<Option<String>, String> {
+    if value.len() != 128 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(
+            "MERCURY_SESSION_SIGNING_KEY must be 128 hex characters (64 bytes).".into(),
+        );
+    }
+    Ok(Some(value.to_string()))
 }
 
 fn require_secret(value: Option<&str>, variable: &str) -> Result<String, String> {
@@ -268,6 +299,7 @@ mod tests {
             oidc_client_id: Some("client"),
             oidc_client_secret: Some("secret"),
             oidc_provider_type: Some("generic"),
+            session_signing_key: Some(TEST_SIGNING_KEY),
             ..RawConfig::default()
         }
     }
@@ -283,6 +315,7 @@ mod tests {
     }
 
     const DB: &str = "postgres://mercury:secret@db:5432/mercury";
+    const TEST_SIGNING_KEY: &str = "aa11bb22cc33dd44ee55ff6600778899112233445566778899aabbccddeeff00aa11bb22cc33dd44ee55ff6600778899112233445566778899aabbccddeeff00";
 
     #[test]
     fn parses_minimal_config() {
@@ -462,6 +495,27 @@ mod tests {
         raw.oidc_authority_url = Some("ftp://idp.example.com");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_AUTHORITY_URL"), "{error}");
+    }
+
+    #[test]
+    fn requires_a_stable_session_signing_key_in_production() {
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        raw.session_signing_key = None;
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_SESSION_SIGNING_KEY"), "{error}");
+
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        raw.session_signing_key = Some("aabb");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_SESSION_SIGNING_KEY"), "{error}");
+    }
+
+    #[test]
+    fn session_signing_key_is_optional_in_development() {
+        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("development"));
+        raw.session_signing_key = None;
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(config.session_signing_key, None);
     }
 
     #[test]

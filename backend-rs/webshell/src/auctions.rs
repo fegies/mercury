@@ -4,9 +4,9 @@ use appcore::events::{
 };
 use appcore::evaluators::{
     AddImages, BidResult, CancelAuction, CloseAuction, CreateAuction, ExtendAuctionClose,
-    PlaceBid, RemoveImages, UpdateAuction, evaluate_auction,
+    PlaceBid, RemoveImages, UpdateAuction,
 };
-use appcore::services::{AuctionService, AuctionSummary};
+use appcore::services::AuctionSummary;
 use axum::extract::{Multipart, Path, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -19,12 +19,10 @@ use time::OffsetDateTime;
 use tower_sessions::Session;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use wellspring_store_postgres::PostgresStore;
 
 use crate::auth::{AdminUser, CurrentUser, is_admin, session_roles};
 use crate::error::{ProblemDetails, WebshellError};
 use crate::state::AppState;
-use crate::store::{drive_local, open_object};
 
 pub const IMAGE_AREA: &str = "auctions";
 pub const PROFILE_PICTURE_AREA: &str = "users";
@@ -191,12 +189,10 @@ pub async fn create_auction(
         closure_time: request.closure_time,
         is_published: Some(request.is_published),
     };
-    let mut object = open_object(&state.pool).await?;
-    let created = drive_local(evaluate_auction(
-        CreateAuction::new(event, OffsetDateTime::now_utc()),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+    let created = state
+        .store
+        .evaluate_auction(CreateAuction::new(event, OffsetDateTime::now_utc()))
+        .await??;
     Ok(Json(created))
 }
 
@@ -225,12 +221,10 @@ pub async fn update_auction(
         minimum_price: request.minimum_price,
         is_published: request.is_published,
     };
-    let mut object = open_object(&state.pool).await?;
-    drive_local(evaluate_auction(
-        UpdateAuction::new(event),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+    state
+        .store
+        .evaluate_auction(UpdateAuction::new(event))
+        .await??;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -256,12 +250,10 @@ pub async fn extend_close(
         auction_id: id,
         new_closure_time: request.closure_time,
     };
-    let mut object = open_object(&state.pool).await?;
-    drive_local(evaluate_auction(
-        ExtendAuctionClose::new(event, OffsetDateTime::now_utc()),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+    state
+        .store
+        .evaluate_auction(ExtendAuctionClose::new(event, OffsetDateTime::now_utc()))
+        .await??;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -319,25 +311,18 @@ pub async fn upload_images(
     // Every failure after the blobs were stored must clean them up first
     // (the C# equivalent throws from inside the try/catch of StoreAndAddImages);
     // a pool fault must not skip the rollback either.
-    let mut object = match open_object(&state.pool).await {
-        Ok(object) => object,
-        Err(error) => {
-            delete_stored_images(&state, &image_refs).await;
-            return Err(error);
-        }
-    };
-    let result = match drive_local(evaluate_auction(
-        AddImages::new(AuctionImagesAdded {
+    let result = match state
+        .store
+        .evaluate_auction(AddImages::new(AuctionImagesAdded {
             auction_id: id,
             images: image_refs.clone(),
-        }),
-        &mut PostgresStore::new(&mut **object),
-    )) {
+        }))
+        .await
+    {
         Ok(Ok(())) => Ok(()),
         Ok(Err(rejection)) => Err(WebshellError::from(rejection)),
         Err(error) => Err(WebshellError::from(error)),
     };
-    drop(object);
     if result.is_err() {
         delete_stored_images(&state, &image_refs).await;
     }
@@ -369,15 +354,13 @@ pub async fn remove_image(
     _admin: AdminUser,
     Path((id, image_id)): Path<(Uuid, Uuid)>,
 ) -> Result<axum::http::StatusCode, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    drive_local(evaluate_auction(
-        RemoveImages::new(AuctionImagesRemoved {
+    state
+        .store
+        .evaluate_auction(RemoveImages::new(AuctionImagesRemoved {
             auction_id: id,
             image_ids: vec![image_id],
-        }),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+        }))
+        .await??;
     state.image_storage.delete(IMAGE_AREA, image_id).await;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
@@ -398,9 +381,9 @@ pub async fn close_auction(
     _admin: AdminUser,
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    drive_local(evaluate_auction(
-        CloseAuction::new(
+    state
+        .store
+        .evaluate_auction(CloseAuction::new(
             AuctionClosed {
                 auction_id: id,
                 reason: AuctionCloseReason::Manual,
@@ -408,10 +391,8 @@ pub async fn close_auction(
                 winning_price: None,
             },
             state.auction_config,
-        ),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+        ))
+        .await??;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -431,12 +412,10 @@ pub async fn cancel_auction(
     _admin: AdminUser,
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    drive_local(evaluate_auction(
-        CancelAuction::new(AuctionCancelled { auction_id: id }),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+    state
+        .store
+        .evaluate_auction(CancelAuction::new(AuctionCancelled { auction_id: id }))
+        .await??;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -455,17 +434,7 @@ pub async fn list_auctions(
     session: Session,
 ) -> Result<Json<Vec<AuctionSummaryDto>>, WebshellError> {
     let admin = is_admin(&session_roles(&session).await);
-    let ids = {
-        let mut object = open_object(&state.pool).await?;
-        let ids = drive_local(async {
-            PostgresStore::new(&mut **object)
-                .auction_ids(LIST_LIMIT)
-                .await
-        })
-        .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
-        drop(object);
-        ids
-    };
+    let ids = state.store.auction_ids(LIST_LIMIT).await?;
     let mut summaries = Vec::new();
     for id in ids {
         let Some(summary) = get_summary(&state, id, Some(current.0)).await? else {
@@ -524,9 +493,9 @@ pub async fn place_bid(
     Path(id): Path<Uuid>,
     Json(request): Json<BidRequest>,
 ) -> Result<Json<BidResultDto>, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    let result = drive_local(evaluate_auction(
-        PlaceBid::new(
+    let result = state
+        .store
+        .evaluate_auction(PlaceBid::new(
             BidPlaced {
                 auction_id: id,
                 bidder_id: current.0,
@@ -534,10 +503,8 @@ pub async fn place_bid(
                 timestamp: OffsetDateTime::now_utc(),
             },
             state.auction_config,
-        ),
-        &mut PostgresStore::new(&mut **object),
-    ))??;
-    drop(object);
+        ))
+        .await??;
     Ok(Json(BidResultDto::from(result)))
 }
 
@@ -598,30 +565,14 @@ async fn get_summary(
     id: Uuid,
     viewer_id: Option<Uuid>,
 ) -> Result<Option<AuctionSummary>, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    let summary = drive_local(async {
-        AuctionService::new(&mut PostgresStore::new(&mut **object), state.auction_config)
-            .get_auction_summary(id, viewer_id)
-            .await
-    })
-    .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
-    drop(object);
-    Ok(summary)
+    state.store.auction_summary(id, viewer_id).await
 }
 
 async fn get_state(
     state: &AppState,
     auction_id: Uuid,
 ) -> Result<appcore::state::AuctionState, WebshellError> {
-    let mut object = open_object(&state.pool).await?;
-    let auction_state = drive_local(async {
-        AuctionService::new(&mut PostgresStore::new(&mut **object), state.auction_config)
-            .get_auction_state(auction_id)
-            .await
-    })
-    .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
-    drop(object);
-    Ok(auction_state)
+    state.store.auction_state(auction_id).await
 }
 
 async fn serve_blob(

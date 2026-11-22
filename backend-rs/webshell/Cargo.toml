@@ -20,7 +20,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 time = { workspace = true, features = ["serde-well-known"] }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-util", "fs", "sync"] }
 tokio-postgres = { workspace = true }
 tower-sessions = { workspace = true }
 tower-sessions-cookie-store = { workspace = true }

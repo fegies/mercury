@@ -68,10 +68,11 @@ async fn main() {
     };
 
     let auction_config = config.auction_config;
+    let store = webshell::store::StoreHandle::start(pool, auction_config);
 
     let state = AppState {
         config,
-        pool,
+        store,
         oidc: Arc::new(oidc),
         end_session,
         http,

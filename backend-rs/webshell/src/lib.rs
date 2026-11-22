@@ -199,7 +199,7 @@ mod tests {
     fn test_state_with_storage(image_storage: Arc<dyn crate::image_storage::ImageStorage>) -> AppState {
         AppState {
             config: test_config(),
-            pool: test_pool(),
+            store: crate::store::StoreHandle::start(test_pool(), AuctionConfig::default()),
             oidc: test_oidc_client(),
             end_session: None,
             http: reqwest::Client::new(),

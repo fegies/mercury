@@ -1,18 +1,18 @@
 use std::sync::Arc;
 
 use appcore::config::AuctionConfig;
-use deadpool_postgres::Pool;
 use openidconnect::EndSessionUrl;
 
 use crate::config::AppConfig;
 use crate::image_storage::ImageStorage;
 use crate::oidc::DiscoveredOidcClient;
 use crate::provisioning::UserProvisioner;
+use crate::store::StoreHandle;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: AppConfig,
-    pub pool: Pool,
+    pub store: StoreHandle,
     pub oidc: Arc<DiscoveredOidcClient>,
     pub end_session: Option<EndSessionUrl>,
     pub http: reqwest::Client,

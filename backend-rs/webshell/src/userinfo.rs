@@ -1,4 +1,3 @@
-use appcore::services::UserService;
 use appcore::state::UserState;
 use axum::extract::State;
 use axum::Json;
@@ -6,7 +5,6 @@ use serde::Serialize;
 use tower_sessions::Session;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use wellspring_store_postgres::PostgresStore;
 
 use crate::auth::{is_admin, session_roles, CurrentUser};
 use crate::error::WebshellError;
@@ -65,14 +63,7 @@ pub async fn me(
 ) -> Result<Json<Me>, WebshellError> {
     let roles = session_roles(&session).await;
 
-    let mut object = crate::store::open_object(&state.pool).await?;
-    let user = crate::store::drive_local(async {
-        UserService::new(&mut PostgresStore::new(&mut **object))
-            .get_user_by_id(current.0)
-            .await
-    })
-    .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
-    drop(object);
+    let user = state.store.user_by_id(current.0).await?;
 
     let Some(user) = user else {
         return Err(WebshellError::Forbid(None));

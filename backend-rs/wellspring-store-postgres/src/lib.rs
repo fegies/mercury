@@ -64,7 +64,7 @@ where
 #[derive(Debug)]
 pub enum PostgresStoreErr {
     PostgresError(tokio_postgres::Error),
-    SerializationError(Box<dyn Error>),
+    SerializationError(Box<dyn Error + Send + Sync>),
     ResponseNotOneRow,
     InvalidPayload(String),
 }
@@ -167,7 +167,9 @@ where
             max_seq_id = sequence_id;
             state
                 .include_event(insertion_time, event_type, payload)
-                .map_err(SerializationError)?;
+                // `Aggregate::include_event` reports a non-Send error box; the
+                // store error must stay Send, so only the message survives.
+                .map_err(|error| SerializationError(error.to_string().into()))?;
         }
 
         Ok(PostgresCommitLease {

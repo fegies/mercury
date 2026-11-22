@@ -1,6 +1,5 @@
 
 use appcore::evaluators::ProvisionUser;
-use appcore::services::UserService;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::request::Parts;
@@ -21,8 +20,6 @@ use openidconnect::{
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use wellspring::evaluate_event_async;
-use wellspring_store_postgres::PostgresStore;
 
 use crate::auth::{challenge, forwarded_base_url, is_local_url, redirect_to, session_roles};
 use crate::claims::Claims;
@@ -340,29 +337,21 @@ pub async fn signin_oidc(
         .build_input(&claims, Some(token_response.access_token().secret()))
         .await?;
 
-    let mut object = crate::store::open_object(&state.pool).await?;
-    let existing_user_id = crate::store::drive_local(async {
-        UserService::new(&mut PostgresStore::new(&mut **object))
-            .find_user_id_by_oid_identity(&input.issuer, &input.subject)
-            .await
-    })
-    .map_err(|error| session_error(&error))?;
+    let existing_user_id = state
+        .store
+        .user_id_by_oid_identity(&input.issuer, &input.subject)
+        .await?;
     let mut input = input;
     input.existing_user_id = existing_user_id;
 
-    let outcome = crate::store::drive_local(async {
-        evaluate_event_async(
-            ProvisionUser::new(input.clone()),
-            &mut PostgresStore::new(&mut **object),
-        )
+    let outcome = state
+        .store
+        .evaluate_event(ProvisionUser::new(input.clone()))
         .await
-    })
-    .map_err(|eval_error| {
-        let message = format!("{eval_error:?}");
-        drop(eval_error);
-        WebshellError::Internal(Some(message))
-    });
-    drop(object);
+        .map_err(|eval_error| {
+            let message = format!("{eval_error:?}");
+            WebshellError::Internal(Some(message))
+        });
 
     match outcome {
         Ok(Ok(result)) => {

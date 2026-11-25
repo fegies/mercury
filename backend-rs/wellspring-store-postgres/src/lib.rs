@@ -11,7 +11,6 @@ use tokio_postgres::{
     binary_copy::BinaryCopyInWriter,
     types::{Json, ToSql, Type},
 };
-use uuid::Uuid;
 use wellspring::{CommitLease, CommitResult, ErasedEvent, EventStore};
 
 use std::fmt::Write;
@@ -28,36 +27,44 @@ impl<C> PostgresStore<C> {
     }
 }
 
+pub struct StoredEvent {
+    pub sequence_id: i64,
+    pub insertion_time: time::OffsetDateTime,
+    pub event_type: String,
+    pub payload: String,
+}
+
 impl<C> PostgresStore<C>
 where
     C: std::ops::DerefMut<Target = Client>,
 {
-    pub async fn auction_ids(&self, limit: i64) -> Result<Vec<Uuid>, PostgresStoreErr> {
+    /// Reads every event of one event type in sequence order. Deliberately
+    /// unbounded: callers slice what they need (the store stays generic).
+    pub async fn read_events_of_type(&self, event_type: &str) -> Result<Vec<StoredEvent>, PostgresStoreErr> {
         let client = &*self.client;
 
         let rows = client
             .query_typed_raw(
-                "SELECT payload->>'auctionId' FROM app_events
-                    WHERE event_type = $1
-                    ORDER BY sequence_id ASC
-                    LIMIT $2",
-                [
-                    (&"AuctionCreated" as &dyn ToSql, Type::TEXT),
-                    (&limit as &dyn ToSql, Type::INT8),
-                ],
+                "SELECT sequence_id, insertion_time, event_type, payload::text
+	            FROM app_events WHERE event_type = $1
+	            ORDER BY sequence_id ASC",
+                [(&event_type as &dyn ToSql, Type::TEXT)],
             )
             .await?;
 
         let mut rows = pin!(rows);
-        let mut payload_texts = Vec::new();
+        let mut events = Vec::new();
         while let Some(row) = rows.next().await {
             let row = row?;
-            payload_texts.push(row.get::<_, Option<String>>(0));
+            events.push(StoredEvent {
+                sequence_id: row.get(0),
+                insertion_time: row.get(1),
+                event_type: row.get::<_, &str>(2).to_string(),
+                payload: row.get::<_, &str>(3).to_string(),
+            });
         }
 
-        Ok(auction_ids_from_payload_texts(
-            payload_texts.iter().map(Option::as_deref),
-        ))
+        Ok(events)
     }
 }
 
@@ -333,23 +340,6 @@ fn validate_payload(
 	Ok(())
 }
 
-fn auction_ids_from_payload_texts<'a, I>(payload_texts: I) -> Vec<Uuid>
-where
-	I: IntoIterator<Item = Option<&'a str>>,
-{
-	let mut ids = Vec::new();
-	let mut seen = std::collections::HashSet::new();
-	for id in payload_texts.into_iter().flatten() {
-		let Ok(id) = Uuid::parse_str(id) else {
-			continue;
-		};
-		if seen.insert(id) {
-			ids.push(id);
-		}
-	}
-	ids
-}
-
 async fn with_boundary_predicate<'a, T, TF>(selectors: &[&'a dyn wellspring::EventSelector], cb: TF) -> T
 where
     TF: for<'i> AsyncFnOnce(String, Vec<(&'i dyn ToSql, Type)>) -> T,
@@ -398,30 +388,4 @@ where
     }
 
     cb(predicate, params).await
-}
-
-#[cfg(test)]
-mod tests {
-	use super::auction_ids_from_payload_texts;
-	use uuid::Uuid;
-
-	#[test]
-	fn dedups_first_occurrence_in_scan_order() {
-		let a = "00000000-0000-0000-0000-00000000000a";
-		let b = "00000000-0000-0000-0000-00000000000b";
-		let ids = auction_ids_from_payload_texts([Some(a), Some(b), Some(a), Some(b)]);
-		assert_eq!(ids, [Uuid::parse_str(a).unwrap(), Uuid::parse_str(b).unwrap()]);
-	}
-
-	#[test]
-	fn skips_missing_and_malformed_values() {
-		let a = "00000000-0000-0000-0000-00000000000a";
-		let ids = auction_ids_from_payload_texts([None, Some("garbage"), Some(a), None]);
-		assert_eq!(ids, [Uuid::parse_str(a).unwrap()]);
-	}
-
-	#[test]
-	fn empty_input_yields_no_ids() {
-		assert!(auction_ids_from_payload_texts(Vec::<Option<&str>>::new()).is_empty());
-	}
 }

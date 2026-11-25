@@ -33,15 +33,12 @@ pub struct StoreHandle {
 
 impl StoreHandle {
     pub fn start(pool: Pool, auction_config: AuctionConfig) -> Self {
+        let handle = tokio::runtime::Handle::current();
         let (tx, mut rx) = mpsc::channel::<Job>(64);
         std::thread::Builder::new()
             .name("mercury-store".to_string())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("the store worker runtime should build");
-                runtime.block_on(tokio::task::LocalSet::new().run_until(async move {
+                handle.block_on(tokio::task::LocalSet::new().run_until(async move {
                     while let Some(job) = rx.recv().await {
                         tokio::task::spawn_local(job());
                     }
@@ -105,11 +102,15 @@ impl StoreHandle {
         rx.await.map_err(EvalError::from)?
     }
 
-    pub async fn auction_ids(&self, limit: i64) -> Result<Vec<Uuid>, WebshellError> {
+    pub async fn read_events_of_type(
+        &self,
+        event_type: &str,
+    ) -> Result<Vec<wellspring_store_postgres::StoredEvent>, WebshellError> {
         let pool = self.pool.clone();
+        let event_type = event_type.to_string();
         let (reply, rx) = oneshot::channel();
         self.dispatch(Box::new(move || {
-            Box::pin(job_auction_ids(pool, limit, reply))
+            Box::pin(job_read_events_of_type(pool, event_type, reply))
         }))
         .await?;
         rx.await.map_err(|_| WebshellError::Internal(None))?
@@ -211,15 +212,15 @@ where
     let _ = reply.send(outcome);
 }
 
-async fn job_auction_ids(
+async fn job_read_events_of_type(
     pool: Pool,
-    limit: i64,
-    reply: oneshot::Sender<Result<Vec<Uuid>, WebshellError>>,
+    event_type: String,
+    reply: oneshot::Sender<Result<Vec<wellspring_store_postgres::StoredEvent>, WebshellError>>,
 ) {
     let outcome = async {
         let mut object = open(&pool).await?;
         PostgresStore::new(&mut **object)
-            .auction_ids(limit)
+            .read_events_of_type(&event_type)
             .await
             .map_err(|error| WebshellError::Internal(Some(error.to_string())))
     }

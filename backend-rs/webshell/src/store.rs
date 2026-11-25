@@ -33,16 +33,17 @@ pub struct StoreHandle {
 
 impl StoreHandle {
     pub fn start(pool: Pool, auction_config: AuctionConfig) -> Self {
-        let handle = tokio::runtime::Handle::current();
         let (tx, mut rx) = mpsc::channel::<Job>(64);
         std::thread::Builder::new()
             .name("mercury-store".to_string())
             .spawn(move || {
-                handle.block_on(tokio::task::LocalSet::new().run_until(async move {
+                let runtime = tokio::runtime::LocalRuntime::new()
+                    .expect("the store worker runtime should build");
+                runtime.block_on(async move {
                     while let Some(job) = rx.recv().await {
                         tokio::task::spawn_local(job());
                     }
-                }));
+                });
             })
             .expect("the store worker thread should spawn");
         Self {

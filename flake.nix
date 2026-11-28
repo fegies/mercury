@@ -109,8 +109,9 @@
 
         inherit frontend;
 
-        # All-in-one rootless OCI container: nginx reverse proxy + SvelteKit
-        # frontend + Rust webshell backend, started by an entrypoint script
+        # All-in-one rootless OCI container: Rust webshell backend as the
+        # single public entry point on :8080 (API + static assets + reverse
+        # proxy to the SvelteKit frontend), started by an entrypoint script
         # under tini as PID 1. See docs/DEPLOYMENT.md.
         container = pkgs.callPackage (import ./nix/container.nix) {
           inherit backend frontend;

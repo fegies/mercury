@@ -279,7 +279,10 @@ in
               print("=== read-only container logs (health probe failed) ===")
               print(logs)
               raise
-          mercury.succeed("curl -fsS http://localhost:8080/ -o /dev/null")
+          # The backend may answer before the frontend finished booting; retry
+          # the frontend probe instead of racing it (a bare succeed() saw a 502
+          # from nginx while node was still starting).
+          mercury.wait_until_succeeds("curl -fsS http://localhost:8080/ -o /dev/null")
 
       with subtest("clean shutdown on SIGTERM"):
           mercury.succeed(f"{pod} stop -t 40 mercury-ro")

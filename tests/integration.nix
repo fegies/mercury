@@ -167,11 +167,17 @@ in
         environment = {
           HOST = "127.0.0.1";
           PORT = "3000";
-          ORIGIN = "http://localhost";
           NODE_ENV = "production";
           # Production wiring: SSR API calls target the backend directly
           # instead of hairpinning through the public origin.
           MERCURY_BACKEND_URL = "http://127.0.0.1:5023";
+          # adapter-node 6 dropped the ORIGIN env; the public origin is
+          # derived from these forwarded headers instead (same contract as
+          # the container deployment, see docs/DEPLOYMENT.md). Without
+          # PROTOCOL_HEADER the adapter defaults to https and every
+          # anonymous redirect would target a TLS port nothing serves here.
+          PROTOCOL_HEADER = "x-forwarded-proto";
+          HOST_HEADER = "x-forwarded-host";
         };
         serviceConfig = {
           ExecStart = "${pkgs.nodejs_26}/bin/node ${frontend}/build/index.js";
@@ -204,13 +210,21 @@ in
           locations = {
             "/api/" = {
               proxyPass = "http://127.0.0.1:5023";
-              extraConfig = "proxy_set_header Host $host;";
+              extraConfig = ''
+                proxy_set_header Host $host;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_set_header X-Forwarded-Host $host;
+              '';
             };
             # / (incl. the styled /signedout landing page) is served by the
             # frontend, exactly like the container deployment.
             "/" = {
               proxyPass = "http://127.0.0.1:3000";
-              extraConfig = "proxy_set_header Host $host;";
+              extraConfig = ''
+                proxy_set_header Host $host;
+                proxy_set_header X-Forwarded-Proto $scheme;
+                proxy_set_header X-Forwarded-Host $host;
+              '';
             };
           };
         };

@@ -147,10 +147,12 @@ browsers over `GET /api/events/stream`. Built on the in-memory event bus
   equal-max raises notify nobody.
 - Delivery is transient by design: only events committed while the stream is
   open are delivered; the browser reconnects automatically. The stream sends
-  keep-alive comments and sets `X-Accel-Buffering: no` so nginx does not
-  buffer it in production deployments. An expired session (the stream is
-  rejected with 401) redirects the browser to the login flow; other repeated
-  connection failures end the stream without navigating.
+  keep-alive comments and sets `X-Accel-Buffering: no`, which external
+  reverse proxies (e.g. an nginx TLS terminator in front of the container)
+  honour so the stream is not buffered in production deployments. An expired
+  session (the stream is rejected with 401) redirects the browser to the
+  login flow; other repeated connection failures end the stream without
+  navigating.
 - Frontend: `src/lib/live.ts` consumes the generated typed SSE method
   (`BackendClient.getApiEventsStream`, reconnection with exponential backoff
   built into the generated client) and routes notifications to Skeleton

@@ -1,9 +1,9 @@
 # Deployment
 
 Project Mercury ships as a **single, fully rootless OCI container image**
-built with Nix. One image contains everything: the SvelteKit frontend, the
-Rust (axum) webshell backend, and an nginx reverse proxy — started by a small
-entrypoint script under **tini** (PID 1); every process runs as the
+built with Nix. One image contains everything: the SvelteKit frontend and
+the Rust (axum) webshell backend as two cooperating services — started by a
+small entrypoint script under **tini** (PID 1); every process runs as the
 unprivileged user `mercury` (uid 1000). TLS is terminated upstream, uploaded
 images live in a dedicated volume, and all configuration is passed via
 environment variables.
@@ -13,16 +13,16 @@ environment variables.
 ```
             ┌────────────────────────── container ───────────────────────────┐
             │                                                                │
- client ──▶ TLS terminator / ingress ══ plain HTTP ══▶ nginx :8080           │
-            │ (must set X-Forwarded-Proto: https and Host)  │                 │
-            │                          ┌────────────────────┴───────────────┐  │
-            │   / (UI, static assets)  │          /api/ (incl. signin-oidc)  │  │
-            │                          ▼                                     ▼  │
-            │              SvelteKit node server              Rust webshell │
-            │              (127.0.0.1:3000)                (127.0.0.1:5023)│
+ client ──▶ TLS terminator / ingress ══ plain HTTP ══▶ Rust webshell :8080   │
+            │ (must set X-Forwarded-Proto: https and Host)                   │
             │                                                                │
-            │  tini (PID 1) + entrypoint: starts all three services;         │
-            │  if one dies, the others are stopped and the container exits   │
+            │  /api/ (incl. signin-oidc) and the /_app/immutable/* static    │
+            │  assets are handled by the webshell itself; everything else    │
+            │  goes through its reverse proxy ──▶ SvelteKit node server      │
+            │                                     (127.0.0.1:3000, SSR)      │
+            │                                                                │
+            │  tini (PID 1) + entrypoint: starts both services;              │
+            │  if one dies, the other is stopped and the container exits     │
             │                                                                │
             │  volume: /var/lib/mercury  ── uploaded images                  │
             └────────────────────────────────────────────────────────────────┘
@@ -36,10 +36,14 @@ environment variables.
 - The upstream terminator **must** set `X-Forwarded-Proto: https`, the
   public `Host` and `X-Forwarded-For` (from the connection peer, discarding
   client-supplied values); setting `X-Forwarded-Host` as well keeps the
-  contract self-contained at the boundary. The container propagates
-  forwarded headers on every level (see [TLS & proxying](#tls--proxying)).
-- If one of the three services crashes, the entrypoint stops the remaining
-  ones and the container exits — run it with a **restart policy**
+  contract self-contained at the boundary. **Deployment change:** the
+  webshell's TCP peer is now the TLS terminator itself — there is no
+  internal proxy hop the backend implicitly trusts any more — so the
+  terminator's address **must be listed in `MERCURY_TRUSTED_PROXIES`**,
+  otherwise the forwarded headers are ignored (see
+  [TLS & proxying](#tls--proxying)).
+- If one of the two services crashes, the entrypoint stops the other one
+  and the container exits — run it with a **restart policy**
   (`--restart=on-failure`, compose `restart: unless-stopped`, k8s default)
   so the stack comes back up as a whole.
 
@@ -75,7 +79,8 @@ The image is built for the host architecture (`x86_64-linux` by default).
 Rebuild on an aarch64 Nix machine (or a cross-building builder) for arm64
 images. The version/tag is `0.0.1` (see `version` in `nix/container.nix`).
 OCI labels and a Docker `HEALTHCHECK` (probes the backend's anonymous
-`/api/healthz` through the full proxy chain every 30 s) are part of the
+`/api/healthz` directly at the public port every 30 s — the webshell answers
+`/api` itself, no proxy hop in between) are part of the
 image config.
 
 A smoke test that loads the image into podman inside a NixOS VM and checks
@@ -186,7 +191,8 @@ role arrives at login in the `roles` claim.
 
 The redirect URI registered with the provider must be
 `https://<public-host>/api/signin-oidc` — the backend's OIDC callback path,
-which the container routes to the backend via its `/api/` location. Register
+which the webshell handles directly at the public port (`/api/*` never
+leaves the webshell). Register
 `https://<public-host>/signedout` as a **post-logout redirect URI** as
 well: the UI's "sign out of SSO" action performs RP-initiated logout
 against that address (a plain logout only clears the local cookie).
@@ -221,12 +227,15 @@ users), so users who are actively working rarely notice it. Consequences:
 | ------------------------------------- | ---------------------------------------------------- | -------------------------- |
 | `MERCURY_AUCTION_MIN_BID_INCREMENT`   | Minimum over-bid amount                              | `0.50`                     |
 | `MERCURY_ENVIRONMENT`                 | `development` or `production` (keep `production` in deployment) | `production` (set by image)|
-| `MERCURY_TRUSTED_PROXIES`             | Comma-separated proxy IPs whose `X-Forwarded-*` headers the backend trusts beyond the container's internal proxy | (loopback only) |
+| `MERCURY_TRUSTED_PROXIES`             | Comma-separated proxy IPs whose `X-Forwarded-*` headers the backend trusts. Must now list the **TLS terminator itself**: the webshell's TCP peer is the terminator, and without this list the forwarded headers are ignored (there is no internal proxy hop any more) | (loopback only) |
 | `MERCURY_IMAGE_STORAGE_BASE_PATH`     | Image storage directory (advanced; see volume)       | `/var/lib/mercury/data/images` (set by image) |
-| `MERCURY_BACKEND_URL`                 | Where the frontend's SSR code reaches the backend API. The image sets it to the container-internal backend, so SSR never dials the public origin | `http://127.0.0.1:5023` (set by image) |
+| `MERCURY_BACKEND_URL`                 | Where the frontend's SSR code reaches the backend API. The image sets it to the webshell's container-internal address, so SSR never dials the public origin | set by image |
+| `MERCURY_STATIC_ROOT`                 | Absolute path to the SvelteKit client build output; when set, the webshell serves `/_app/immutable/*` assets directly from it (precompressed `.gz`/`.br` variants, immutable cache headers) | — (set by image) |
+| `MERCURY_FRONTEND_URL`                | Internal http URL of the SvelteKit node server; when set, the webshell reverse-proxies every request it does not handle itself to it | — (set by image) |
 
 Example — TLS terminator running on a fixed address in front of the
-container:
+container (this is now the normal setup, since the terminator's address
+must be listed for the forwarded headers to be honoured at all):
 
 ```
 MERCURY_TRUSTED_PROXIES=10.0.0.5,10.0.0.6
@@ -271,31 +280,44 @@ The container speaks plain HTTP on port 8080 and must not be exposed publicly �
 put a TLS terminator in front of it (your ingress, load balancer, or reverse
 proxy). The contract:
 
-1. **TLS terminator → container**: must forward to the container's port 8080
+1. **TLS terminator → webshell**: must forward to the container's port 8080
    and set `X-Forwarded-Proto: https`, the public `Host` (with a matching
    `X-Forwarded-Host`), and `X-Forwarded-For` **from the connection peer** —
    discarding whatever the client sent. Overwriting at the boundary is what
    keeps clients from spoofing their address through the chain, which passes
    `X-Forwarded-For` through untouched. Standard behaviour of
-   nginx/traefik/caddy/HAProxy deployments.
-2. **Container nginx**: passes `X-Forwarded-For` through untouched (the
-   terminator owns it), passes `X-Forwarded-Proto` through (falling back to
-   `http` when absent), and sets `X-Forwarded-Host`.
-3. **SvelteKit frontend**: derives the request origin dynamically from
-   `X-Forwarded-Proto`/`X-Forwarded-Host` (`PROTOCOL_HEADER`/`HOST_HEADER`),
-   so SSR URLs and redirects are correct on any public host. Its server-side
-   API calls go straight to the backend over the container-internal loopback
-   (`MERCURY_BACKEND_URL`, set by the image), so the container does **not**
-   need to be able to reach its own public hostname, and they preserve the
-   client's `X-Forwarded-For` so the backend sees the real client address.
-4. **Rust webshell backend**: re-derives scheme, host and client IP from the
-   forwarded headers, keeping OIDC redirect URIs and cookies correct. The
-   container's nginx (loopback) is trusted out of the box. With the
-   pass-through contract above, no further configuration is needed for a
-   single TLS terminator; `MERCURY_TRUSTED_PROXIES` is only required when an
-   upstream hop *appends* its own address to `X-Forwarded-For` (e.g. a
-   managed load balancer you cannot configure to strip client-supplied
-   values).
+   nginx/traefik/caddy/HAProxy deployments. The terminator's address must
+   also be listed in `MERCURY_TRUSTED_PROXIES`: the webshell's TCP peer is
+   the terminator itself, and there is no internal proxy hop it implicitly
+   trusts any more — without the entry, the forwarded headers are ignored
+   and the backend would derive the wrong scheme, host and client IP.
+2. **Rust webshell (public entry, port 8080)**: the single entry point. It
+   handles `/api/*` itself, serves the `/_app/immutable/*` static assets
+   directly from the client build output (`MERCURY_STATIC_ROOT`,
+   precompressed `.gz`/`.br` variants with immutable cache headers), and
+   reverse-proxies every other request to the node server
+   (`MERCURY_FRONTEND_URL`). On the way through it passes
+   `X-Forwarded-For` untouched (the terminator owns it), forwards
+   `X-Forwarded-Proto` (the terminator's value, else `http`), and sets
+   `X-Forwarded-Host` from the request `Host`. It re-derives scheme, host
+   and client IP from the forwarded headers, keeping OIDC redirect URIs and
+   cookies correct. Request bodies are capped at 30 MiB, pairing with the
+   frontend's `BODY_SIZE_LIMIT=30M`; keep `client_max_body_size 30m` at the
+   terminator in sync.
+3. **SvelteKit node server (loopback, 127.0.0.1:3000)**: serves SSR and its
+   own static files (e.g. the favicon). It derives the request origin
+   dynamically from `X-Forwarded-Proto`/`X-Forwarded-Host`
+   (`PROTOCOL_HEADER`/`HOST_HEADER`), so SSR URLs and redirects are correct
+   on any public host. Its server-side API calls go straight to the webshell
+   over the container-internal loopback (`MERCURY_BACKEND_URL`, set by the
+   image), so the container does **not** need to be able to reach its own
+   public hostname, and they preserve the client's `X-Forwarded-For` so the
+   backend sees the real client address.
+
+The list is also the place for an upstream hop that *appends* its own
+address to `X-Forwarded-For` (e.g. a managed load balancer you cannot
+configure to strip client-supplied values): add every such hop, in addition
+to the terminator.
 
 Do **not** send `X-Forwarded-*` headers from untrusted clients directly to
 the container port — only the TLS terminator should reach it.
@@ -305,13 +327,14 @@ form-POST origins against the request origin it derives from the forwarded
 headers (without a port); a browser always includes non-default ports in
 its `Origin` header, so a deployment on e.g. `:8443` would have every form
 POST rejected. If a non-443 port is unavoidable, forward `X-Forwarded-Port`
-from the TLS terminator through the container's nginx and set
+from the TLS terminator and set
 `PORT_HEADER=x-forwarded-port` in the container environment so the frontend
 compares against the full public origin instead.
 
 ### Security headers
 
-The container's nginx stamps a baseline on every response:
+The webshell stamps a baseline on every response it sends — its own `/api`
+and static-asset answers as well as the reverse-proxied ones:
 `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 strict-origin-when-cross-origin`, and `X-Frame-Options: DENY`. What it
 deliberately does **not** set is `Strict-Transport-Security` (HSTS): the
@@ -394,7 +417,7 @@ server {
 
     # ---- Uploads ------------------------------------------------------------
     # Image uploads traverse this proxy as well; keep in sync with the
-    # container (nginx 30m, SvelteKit BODY_SIZE_LIMIT=30M, backend 30 MiB).
+    # container (webshell request cap 30 MiB, SvelteKit BODY_SIZE_LIMIT=30M).
     client_max_body_size 30m;
 
     # ---- Proxying ------------------------------------------------------------
@@ -414,7 +437,8 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
 
         # Server-sent events (live bid notifications) are long-lived and
-        # unbuffered; the backend also sends X-Accel-Buffering: no.
+        # unbuffered; the backend sends X-Accel-Buffering: no, which
+        # external proxies like this one honour.
         proxy_read_timeout 1h;
         proxy_buffering off;
     }
@@ -450,24 +474,26 @@ podman run -d --restart=on-failure --name mercury \
   ...
 ```
 
-Everything stateful already lives outside the root filesystem: nginx keeps
-its temp files under `/tmp` (the `--tmpfs /tmp` mount), and the uploaded
-images and service scratch space live in the `/var/lib/mercury` volume. The
+Everything stateful already lives outside the root filesystem: neither
+process writes anywhere outside the `/var/lib/mercury` volume (uploaded
+images and service scratch space) and the `/tmp` tmpfs. The
 smoke test (`nix build .#tests.<system>.container`) runs this exact
 configuration.
 
 ## Health, logs, shutdown
 
-- **HEALTHCHECK** (docker/podman-native): `GET /api/healthz` through the full
-  proxy chain every 30 s; `docker ps`/`podman ps` shows `healthy`/
-  `unhealthy`, orchestrators can use it as a readiness probe. Under rootless
-  podman, automatic execution uses systemd user timers (enable lingering)
-  and `podman healthcheck run mercury` triggers a check on demand.
-- **Logs**: the entrypoint and all three services write straight to the
+- **HEALTHCHECK** (docker/podman-native): `GET /api/healthz` directly at the
+  public port every 30 s — the webshell answers `/api` itself, so the probe
+  reaches the backend with no proxy hop in between. `docker ps`/`podman ps`
+  shows `healthy`/`unhealthy`, orchestrators can use it as a readiness
+  probe. Under rootless podman, automatic execution uses systemd user
+  timers (enable lingering) and `podman healthcheck run mercury` triggers a
+  check on demand.
+- **Logs**: the entrypoint and both services write straight to the
   container's stdout/stderr — `docker logs` / `podman logs` show everything,
   no flags needed.
 - **Shutdown**: `docker stop`/`podman stop` sends SIGTERM to tini, which
-  forwards it to the entrypoint; all three services are stopped gracefully
+  forwards it to the entrypoint; both services are stopped gracefully
   (a few seconds) and the container exits cleanly.
 
 ## Constraints

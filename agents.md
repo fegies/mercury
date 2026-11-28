@@ -65,8 +65,10 @@ nix develop     # Enter dev shell
 
 ### Deployment
 
-The app ships as a single OCI container (nginx reverse proxy + SvelteKit
-frontend + ASP.NET Core backend, tini as PID 1, fully rootless):
+The app ships as a single OCI container with two cooperating processes —
+the Rust webshell as the single public entry point (API + static assets +
+reverse proxy) and the SvelteKit frontend for SSR — under tini as PID 1,
+fully rootless:
 
 ```bash
 nix build .#container && docker load -i ./result

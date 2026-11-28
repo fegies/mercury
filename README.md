@@ -21,8 +21,8 @@ and auditable — and the whole thing ships as a single container image.
 ## Architecture
 
 ```
-browser ──▶ nginx ──┬──▶ SvelteKit frontend (SSR, stateless proxy)
-                    └──▶ ASP.NET Core backend ──▶ PostgreSQL (event store)
+browser ──▶ webshell :8080 ──┬──▶ SvelteKit frontend (SSR, stateless proxy)
+              (container)    └──▶ API (handled by the webshell) ──▶ PostgreSQL (event store)
 ```
 
 | Piece     | Tech                                                              |
@@ -30,7 +30,7 @@ browser ──▶ nginx ──┬──▶ SvelteKit frontend (SSR, stateless pr
 | Frontend  | SvelteKit 2 + Svelte 5, Tailwind 4, generated API client          |
 | Backend   | ASP.NET Core (.NET 10), Npgsql, DCB event sourcing                |
 | Database  | PostgreSQL (single `app_events` event table, auto-created)        |
-| Container | Nix-built rootless OCI image: nginx + frontend + backend, tini as PID 1 |
+| Container | Nix-built rootless OCI image: Rust webshell as the single entry point (API + static assets + reverse proxy) + SvelteKit SSR, tini as PID 1 |
 
 ## Quickstart (development)
 
@@ -87,7 +87,8 @@ podman run -d --restart=on-failure --name mercury \
 The image is **fully rootless** — every process runs as uid 1000, no
 capabilities required, so rootless podman/docker work as-is. TLS is
 terminated upstream (the container speaks plain HTTP on port 8080 and
-understands `X-Forwarded-*`), uploaded images are persisted in the
+understands `X-Forwarded-*` once the terminator's address is listed in
+`MERCURY_TRUSTED_PROXIES`), uploaded images are persisted in the
 `/var/lib/mercury` volume, and the Postgres connection string is configured
 via `ConnectionStrings__DefaultConnection`.
 

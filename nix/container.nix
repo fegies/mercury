@@ -1,10 +1,12 @@
 # OCI container image for Project Mercury.
 #
-# A single image containing all three production processes, started by a
-# small entrypoint script under tini (PID 1):
-#   - nginx reverse proxy (port 8080, the only exposed port)
-#   - SvelteKit frontend (adapter-node, 127.0.0.1:3000)
-#   - Rust webshell backend (127.0.0.1:5023)
+# A single image containing both production processes, started by a small
+# entrypoint script under tini (PID 1):
+#   - Rust webshell backend (0.0.0.0:8080, the only exposed port) — the
+#     single public entry point: /api routes, /_app/immutable/* static
+#     assets (served straight from the vite build baked into the image)
+#     and a reverse proxy for every other request to:
+#   - SvelteKit frontend (adapter-node, 127.0.0.1:3000, loopback only)
 #
 # Build & load:
 #   nix build .#container
@@ -19,14 +21,16 @@
 #     the image; uploaded images live in data/images/{auctions,users}. Bind
 #     mounts must be owned by uid 1000 on the host (chown 1000:1000), or use
 #     --userns=keep-id on rootless podman.
-#   - TLS is terminated upstream; the container speaks plain HTTP on :8080
-#     and forwards X-Forwarded-* metadata at every level (nginx ->
-#     node/frontend and nginx -> backend). The upstream proxy MUST set
-#     X-Forwarded-Proto, Host and X-Forwarded-For (from the connection
-#     peer, discarding client-supplied values).
-#   - If any of the three services dies, the entrypoint stops the remaining
-#     ones and exits, letting the container restart as a whole (use a
-#     restart policy, e.g. podman run --restart=on-failure).
+#   - TLS is terminated upstream; the container speaks plain HTTP on :8080.
+#     The webshell derives X-Forwarded-Proto/Host itself and passes
+#     X-Forwarded-For through untouched, so the upstream TLS terminator
+#     MUST set X-Forwarded-Proto, Host and X-Forwarded-For (from the
+#     connection peer, discarding client-supplied values) and its IP must
+#     be listed in MERCURY_TRUSTED_PROXIES — there is no longer an internal
+#     loopback proxy hop that the backend implicitly trusts.
+#   - If either service dies, the entrypoint stops the remaining one and
+#     exits, letting the container restart as a whole (use a restart
+#     policy, e.g. podman run --restart=on-failure).
 #   - No privileges required: no capabilities, no cgroup configuration.
 #   - Configuration is passed as environment variables (e.g.
 #     MERCURY_DATABASE_URL, MERCURY_OIDC_AUTHORITY_URL); see
@@ -35,9 +39,7 @@
   lib,
   dockerTools,
   runCommand,
-  writeText,
   tini,
-  nginx,
   nodejs-slim,
   backend,
   writeShellApplication,
@@ -48,108 +50,8 @@
   version = "0.0.1";
   stateDir = "/var/lib/mercury";
 
-  nginxConf = writeText "nginx.conf" ''
-    daemon off;
-    worker_processes auto;
-    pid /tmp/nginx.pid;
-    error_log /dev/stderr warn;
-
-    events {
-      worker_connections 512;
-    }
-
-    http {
-      include ${nginx}/conf/mime.types;
-      default_type application/octet-stream;
-      access_log /dev/stdout;
-      sendfile on;
-      keepalive_timeout 65;
-      server_tokens off;
-      # Photo uploads are POSTed as multipart bodies and re-sent to the
-      # backend by the SvelteKit server, so they traverse this proxy twice.
-      # Aligned with the backend's 30 MiB request limit and the
-      # adapter-node BODY_SIZE_LIMIT set in the image environment.
-      client_max_body_size 30m;
-      client_body_temp_path /tmp/nginx/client_body;
-      proxy_temp_path /tmp/nginx/proxy;
-
-      # The TLS terminator ahead of this container sends X-Forwarded-Proto
-      # (https); pass it through unchanged. Requests that arrive without the
-      # header (plain HTTP, e.g. health probes) fall back to the actual
-      # scheme of the connection.
-      map $http_x_forwarded_proto $forwarded_scheme {
-        "" $scheme;
-        default $http_x_forwarded_proto;
-      }
-
-      # Unprivileged port: everything in this container runs as uid 1000;
-      # publish with -p 8080:8080 (or -p 80:8080 if the host side should be 80).
-      server {
-        listen 0.0.0.0:8080;
-
-        proxy_buffer_size 128k;
-        proxy_buffers 8 128k;
-        proxy_busy_buffers_size 256k;
-
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        # X-Forwarded-For is passed through untouched: the TLS terminator
-        # owns this header (it sets it from the connection peer and discards
-        # whatever the client sent — see docs/DEPLOYMENT.md). Appending here
-        # would only force TrustedProxies entries for the internal hops.
-        # When the incoming value is empty, nginx drops the header entirely.
-        proxy_set_header X-Forwarded-For $http_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $forwarded_scheme;
-        proxy_set_header X-Forwarded-Host $host;
-
-        # Baseline security headers for every response. nginx does not merge
-        # add_header across levels, so locations that define their own headers
-        # (the immutable assets below) must repeat these. HSTS is deliberately
-        # absent: this container speaks plain HTTP, so HSTS belongs at the TLS
-        # terminator (see docs/DEPLOYMENT.md).
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header X-Frame-Options "DENY" always;
-
-        # Content-hashed build assets: served straight from the image store,
-        # taking the load off the node server. Filenames change on every
-        # build, so responses can be cached forever. The vite build emits
-        # precompressed .gz variants alongside every asset; gzip_static serves
-        # them without per-request compression (clients without
-        # Accept-Encoding: gzip get the uncompressed originals).
-        location /_app/immutable/ {
-          root ${frontend}/build/client;
-          add_header Cache-Control "public, max-age=31536000, immutable";
-          add_header X-Content-Type-Options "nosniff" always;
-          add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-          add_header X-Frame-Options "DENY" always;
-          gzip_static on;
-          access_log off;
-          try_files $uri =404;
-        }
-
-        # Backend (Rust webshell). The backend also emits
-        # X-Accel-Buffering: no on the SSE stream, which nginx honors.
-        location /api/ {
-          proxy_pass http://127.0.0.1:5023;
-          # Long-lived SSE connections must survive idle periods.
-          proxy_read_timeout 1h;
-        }
-
-        # Frontend (SvelteKit adapter-node). The node server derives the
-        # request origin from the X-Forwarded-Proto/Host headers set above,
-        # and serves the styled /signedout landing page.
-        location / {
-          proxy_pass http://127.0.0.1:3000;
-        }
-      }
-    }
-  '';
-
   mercury-etc = runCommand "mercury-etc" {} ''
-    mkdir -p $out/etc/nginx
-
-    cp ${nginxConf} $out/etc/nginx/nginx.conf
+    mkdir -p $out/etc
 
     cat > $out/etc/passwd <<'EOF'
     root:x:0:0:System administrator:/root:/bin/false
@@ -169,8 +71,8 @@
     # runtime supplies a working one for every supported setup.
   '';
 
-  # Entrypoint: starts the three services; exits (killing the rest) when any
-  # of them dies, so the container runtime can restart the stack as a whole.
+  # Entrypoint: starts both services; exits (killing the other) when either
+  # dies, so the container runtime can restart the stack as a whole.
   # tini (PID 1) forwards SIGTERM and reaps orphans. Everything runs as uid
   # 1000 (the image's User) — no privilege drops needed.
   entrypoint = writeShellApplication {
@@ -179,9 +81,7 @@
 
     text = ''
       mkdir -p ${stateDir}/data/images ${stateDir}/tmp
-      mkdir -p /tmp/nginx/client_body /tmp/nginx/proxy
 
-      ${nginx}/bin/nginx -c /etc/nginx/nginx.conf &
       ${nodejs-slim}/bin/node ${frontend}/build/index.js &
       ${backend}/bin/webshell &
 
@@ -243,14 +143,24 @@ in
         "HOST_HEADER=x-forwarded-host"
         # SSR API calls target the backend directly over the internal
         # loopback, so the frontend never dials the public origin.
-        "MERCURY_BACKEND_URL=http://127.0.0.1:5023"
-        "MERCURY_BIND_URL=http://127.0.0.1:5023"
+        "MERCURY_BACKEND_URL=http://127.0.0.1:8080"
+        # The webshell is the single public listener; the node server stays
+        # on loopback and is reachable only through it.
+        "MERCURY_BIND_URL=http://0.0.0.0:8080"
         "MERCURY_ENVIRONMENT=production"
         "MERCURY_IMAGE_STORAGE_BASE_PATH=${stateDir}/data/images"
         "TMPDIR=${stateDir}/tmp"
+        # Content-hashed vite build output shipped inside the image; the
+        # webshell serves /_app/immutable/* from here (precompressed
+        # .gz/.br variants included).
+        "MERCURY_STATIC_ROOT=${frontend}/build/client"
+        # The webshell reverse-proxies every non-/api request to the node
+        # SSR server on the loopback.
+        "MERCURY_FRONTEND_URL=http://127.0.0.1:3000"
         # Photo uploads traverse the node server (SSR re-sends them to the
-        # backend); adapter-node defaults to 512 KiB. 30 MiB matches the
-        # nginx client_max_body_size and the backend's request limit.
+        # backend); adapter-node defaults to 512 KiB. 30 MiB pairs with the
+        # webshell's own 30 MiB request cap, so bodies up to the cap
+        # survive both hops.
         "BODY_SIZE_LIMIT=30M"
       ];
 
@@ -263,8 +173,9 @@ in
       };
 
       # Probes /api/healthz (the backend's anonymous liveness endpoint)
-      # through the full proxy chain (nginx -> backend). node is already part
-      # of the image, so this needs no extra dependency.
+      # directly at the public port — the backend answers /api itself, with
+      # no proxy hop in between. node is already part of the image, so this
+      # needs no extra dependency.
       Healthcheck = {
         Test = [
           "CMD"
@@ -282,14 +193,15 @@ in
 
       Labels = {
         "org.opencontainers.image.title" = "mercury";
-        "org.opencontainers.image.description" = "Project Mercury auction platform (frontend + backend + reverse proxy)";
+        "org.opencontainers.image.description" =
+          "Project Mercury auction platform (SvelteKit frontend + Rust webshell single entry point)";
         "org.opencontainers.image.version" = version;
         "org.opencontainers.image.licenses" = "MIT";
       };
     };
 
     meta = with lib; {
-      description = "Project Mercury OCI container (frontend + backend + reverse proxy)";
+      description = "Project Mercury OCI container (SvelteKit frontend + Rust webshell single entry point)";
       license = licenses.mit;
       platforms = platforms.linux;
     };

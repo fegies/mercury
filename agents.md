@@ -38,6 +38,24 @@ dotnet run --project webshell             # Run backend (port 5023)
 dotnet test                               # Run all tests
 ```
 
+### Nix system tests (`tests/`)
+
+CI does not run these, so they are easy to miss — run them by hand whenever a
+change touches the backend, frontend, nix packaging, or deployment:
+
+```bash
+nix build -L .#tests.<system>.container     # OCI container smoke test (NixOS VM + rootless podman)
+nix build -L .#tests.<system>.integration   # Full browser e2e journey (Playwright inside a NixOS VM)
+```
+
+The integration test is temporarily disabled in `flake.nix`: the Rust webshell
+does not implement the `/api/events/stream` SSE endpoint yet (port of
+`backend/webshell/Controllers/LiveController.cs` pending), and the e2e
+asserts live notifications delivered over it. Re-enable the `integration`
+attribute in `flake.nix` once live events are ported — the definition and the
+Playwright script (`tests/integration.nix`, `tests/integration_test.py`) are
+kept up to date in the meantime.
+
 ### Dev Environment
 
 ```bash
@@ -47,8 +65,10 @@ nix develop     # Enter dev shell
 
 ### Deployment
 
-The app ships as a single OCI container (nginx reverse proxy + SvelteKit
-frontend + ASP.NET Core backend, tini as PID 1, fully rootless):
+The app ships as a single OCI container with two cooperating processes —
+the Rust webshell as the single public entry point (API + static assets +
+reverse proxy) and the SvelteKit frontend for SSR — under tini as PID 1,
+fully rootless:
 
 ```bash
 nix build .#container && docker load -i ./result

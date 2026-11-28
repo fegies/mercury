@@ -5,8 +5,8 @@
 # provider (same services as tests/integration.nix), asserting:
 #   1. the container runs fully unprivileged: every process inside runs as
 #      the service user (mercury, uid 1000) — no root anywhere
-#   2. the frontend is served through the container's nginx (:8080)
-#   3. the backend is reachable through the proxy (/signedout)
+#   2. the frontend is served through the webshell's reverse proxy (:8080)
+#   3. the backend answers /api directly at the public port
 #   4. the forwarded headers contract holds end-to-end: an upstream
 #      X-Forwarded-Proto: https (simulating the TLS terminator) makes the
 #      backend's OIDC login redirect advertise an https redirect_uri, while
@@ -17,6 +17,10 @@
 #   7. the container runs with a read-only root filesystem (plus tmpfs /tmp),
 #      the recommended production hardening
 #   8. the container stops cleanly on SIGTERM (tini -> entrypoint)
+#
+# Static assets: the webshell serves /_app/immutable/* directly from
+# MERCURY_STATIC_ROOT, preferring the precompressed .gz/.br variants the
+# vite build emits alongside every asset.
 #
 # Run with:
 #   nix build .#tests.<system>.container
@@ -191,18 +195,18 @@ in
           print("process owners:", owners)
           assert owners in ("mercury", "1000"), owners
 
-      with subtest("frontend served through the container's nginx"):
+      with subtest("frontend served through the webshell's reverse proxy"):
           mercury.succeed("curl -fsS http://localhost:8080/ -o /dev/null")
 
-      with subtest("backend served through the container's nginx"):
+      with subtest("backend answers /api at the public port"):
           mercury.succeed("curl -fsS http://localhost:8080/api/healthz")
 
-      with subtest("large uploads are not rejected by the proxy"):
-          # Phone photos are several MB; nginx defaults to a 1 MiB
-          # client_max_body_size and adapter-node to 512 KiB — both are
-          # raised to 30 MiB in the image. POST a 2 MiB body at an anonymous
-          # backend route and assert it is not rejected as too large (the
-          # OIDC challenge redirect is the expected outcome).
+      with subtest("large uploads survive the public entry point"):
+          # Phone photos are several MB; the webshell caps requests at
+          # 30 MiB and adapter-node enforces BODY_SIZE_LIMIT=30M — both are
+          # set in the image. POST a 2 MiB body at an anonymous backend
+          # route and assert it is not rejected as too large (the OIDC
+          # challenge redirect is the expected outcome).
           mercury.succeed("dd if=/dev/zero of=/tmp/big-upload bs=1M count=2")
           code = mercury.succeed(
               "curl -s -o /dev/null -w '%{http_code}' -X POST --data-binary @/tmp/big-upload http://localhost:8080/api/login"
@@ -210,12 +214,12 @@ in
           print("large upload status:", code)
           assert code != "413", code
 
-      with subtest("static assets served by nginx"):
+      with subtest("static assets served by the webshell"):
           # Extract a hashed asset from the rendered /signedout HTML (the /
           # landing page redirects anonymous visitors, so it has no asset
-          # references) and check that nginx serves it directly: the
-          # precompressed .gz variant for gzip-capable clients, the original
-          # for everyone else.
+          # references) and check that the webshell serves it directly from
+          # MERCURY_STATIC_ROOT: the precompressed .gz variant for
+          # gzip-capable clients, the original for everyone else.
           asset = mercury.succeed(
               "curl -fsS http://localhost:8080/signedout "
               + "| grep -oE '/_app/immutable/[a-zA-Z0-9/._-]+' | head -1"
@@ -258,9 +262,9 @@ in
           mercury.succeed(f"{pod} healthcheck run mercury")
 
       # The recommended production posture: read-only root filesystem. The
-      # image is prepared for it — nginx temp paths live under /tmp and
-      # everything stateful (uploaded images, service scratch and
-      # DataProtection keys) lives in the /var/lib/mercury volume.
+      # image is prepared for it — everything stateful (uploaded images,
+      # service scratch and DataProtection keys) lives in the
+      # /var/lib/mercury volume and /tmp is a tmpfs.
       mercury.succeed(f"{pod} stop -t 40 mercury")
       mercury.wait_for_closed_port(8080)
 
@@ -279,7 +283,10 @@ in
               print("=== read-only container logs (health probe failed) ===")
               print(logs)
               raise
-          mercury.succeed("curl -fsS http://localhost:8080/ -o /dev/null")
+          # The backend may answer before the frontend finished booting; retry
+          # the frontend probe instead of racing it (a bare succeed() saw a
+          # bad gateway while node was still starting).
+          mercury.wait_until_succeeds("curl -fsS http://localhost:8080/ -o /dev/null")
 
       with subtest("clean shutdown on SIGTERM"):
           mercury.succeed(f"{pod} stop -t 40 mercury-ro")

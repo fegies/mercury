@@ -146,9 +146,9 @@ mod tests {
             WebshellError::from(EvalError::ExpansionsExhausted),
             WebshellError::Internal(_)
         ));
-        let response = WebshellError::from(EvalError::StoreError(Box::new(
-            std::io::Error::other("db down"),
-        )))
+        let response = WebshellError::from(EvalError::StoreError(Box::new(std::io::Error::other(
+            "db down",
+        ))))
         .into_response();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert!(body(response).await.is_empty());

@@ -29,7 +29,10 @@ const SESSION_EXPIRY: Duration = Duration::hours(12);
 // a static layer setting (it must start at session creation), so it is
 // stamped at creation and carried inside the signed cookie payload; the
 // middleware below re-applies it on load so later saves cannot slide it.
-pub fn session_layer(key: Key, environment: Environment) -> CookieSessionManagerLayer<SignedCookie> {
+pub fn session_layer(
+    key: Key,
+    environment: Environment,
+) -> CookieSessionManagerLayer<SignedCookie> {
     CookieSessionManagerLayer::signed(key).with_config(
         CookieSessionConfig::default()
             .with_name(SESSION_COOKIE_NAME)
@@ -52,9 +55,7 @@ pub fn signing_key(config: &AppConfig) -> Key {
             Key::from(&bytes)
         }
         None => {
-            tracing::warn!(
-                "MERCURY_SESSION_SIGNING_KEY not set; sessions reset on restart"
-            );
+            tracing::warn!("MERCURY_SESSION_SIGNING_KEY not set; sessions reset on restart");
             Key::generate()
         }
     }
@@ -188,12 +189,17 @@ mod tests {
         // Nothing stored yet on the fresh session: no expiry is invented.
         assert_eq!(other.expiry(), None);
 
-        insert(&other, EXPIRY_KEY, expiry_of(&session).await).await.unwrap();
+        insert(&other, EXPIRY_KEY, expiry_of(&session).await)
+            .await
+            .unwrap();
         restore_absolute_expiry(&other).await;
         let Some(Expiry::AtDateTime(restored)) = other.expiry() else {
             panic!("the restored session should carry an absolute expiry");
         };
-        assert_eq!(restored.unix_timestamp(), expected_timestamp(&session).await);
+        assert_eq!(
+            restored.unix_timestamp(),
+            expected_timestamp(&session).await
+        );
     }
 
     async fn expiry_of(session: &Session) -> i64 {

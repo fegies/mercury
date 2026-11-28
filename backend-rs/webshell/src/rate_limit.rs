@@ -44,11 +44,15 @@ impl RateLimiter {
         if windows.len() > SWEEP_THRESHOLD {
             windows.retain(|_, window| !expired(window));
         }
-        let window = windows
-            .entry(user)
-            .or_insert(Window { start: now, count: 0 });
+        let window = windows.entry(user).or_insert(Window {
+            start: now,
+            count: 0,
+        });
         if expired(window) {
-            *window = Window { start: now, count: 0 };
+            *window = Window {
+                start: now,
+                count: 0,
+            };
         }
         window.count += 1;
         window.count <= PERMIT_LIMIT
@@ -87,7 +91,10 @@ mod tests {
         for count in 1..=PERMIT_LIMIT {
             assert!(limiter.check(user, start), "request {count} should pass");
         }
-        assert!(!limiter.check(user, start), "request {PERMIT_LIMIT} over the limit must fail");
+        assert!(
+            !limiter.check(user, start),
+            "request {PERMIT_LIMIT} over the limit must fail"
+        );
         assert!(!limiter.check(user, start + Duration::from_secs(1)));
     }
 

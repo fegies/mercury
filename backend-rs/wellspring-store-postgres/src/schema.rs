@@ -7,7 +7,7 @@ use crate::PostgresStoreErr;
 pub const TABLE_NAME: &str = "app_events";
 
 pub async fn create_schema(client: &Client) -> Result<(), PostgresStoreErr> {
-	client
+    client
 		.batch_execute(&format!(
 			"CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
 				sequence_id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -20,5 +20,5 @@ pub async fn create_schema(client: &Client) -> Result<(), PostgresStoreErr> {
 		))
 		.await?;
 
-	Ok(())
+    Ok(())
 }

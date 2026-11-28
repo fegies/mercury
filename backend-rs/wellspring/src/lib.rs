@@ -3,17 +3,17 @@ use std::{error::Error, fmt::Debug};
 use serde::Serialize;
 
 pub trait Event: Serialize {
-	fn event_type(&self) -> &'static str;
+    fn event_type(&self) -> &'static str;
 }
 
 pub trait ErasedEvent: erased_serde::Serialize {
-	fn event_type(&self) -> &'static str;
+    fn event_type(&self) -> &'static str;
 }
 
 impl<T: Event> ErasedEvent for T {
-	fn event_type(&self) -> &'static str {
-		Event::event_type(self)
-	}
+    fn event_type(&self) -> &'static str {
+        Event::event_type(self)
+    }
 }
 
 /// Caller-chosen output wrapper for decisions committing more than one event type;
@@ -26,73 +26,73 @@ pub enum Either<A, B> {
 
 impl<A, B> Event for Either<A, B>
 where
-	A: Event,
-	B: Event,
+    A: Event,
+    B: Event,
 {
-	fn event_type(&self) -> &'static str {
-		match self {
-			Self::A(event) => event.event_type(),
-			Self::B(event) => event.event_type(),
-		}
-	}
+    fn event_type(&self) -> &'static str {
+        match self {
+            Self::A(event) => event.event_type(),
+            Self::B(event) => event.event_type(),
+        }
+    }
 }
 
 impl<A, B> serde::Serialize for Either<A, B>
 where
-	A: Event,
-	B: Event,
+    A: Event,
+    B: Event,
 {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: serde::Serializer,
-	{
-		match self {
-			Self::A(event) => event.serialize(serializer),
-			Self::B(event) => event.serialize(serializer),
-		}
-	}
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::A(event) => event.serialize(serializer),
+            Self::B(event) => event.serialize(serializer),
+        }
+    }
 }
 
 /// Caller-chosen output wrapper for decisions committing up to three event types;
 /// serializes transparently so event payloads and dimensions stay flat.
 #[derive(Debug)]
 pub enum Either3<A, B, C> {
-	A(A),
-	B(B),
-	C(C),
+    A(A),
+    B(B),
+    C(C),
 }
 
 impl<A, B, C> Event for Either3<A, B, C>
 where
-	A: Event,
-	B: Event,
-	C: Event,
+    A: Event,
+    B: Event,
+    C: Event,
 {
-	fn event_type(&self) -> &'static str {
-		match self {
-			Self::A(event) => event.event_type(),
-			Self::B(event) => event.event_type(),
-			Self::C(event) => event.event_type(),
-		}
-	}
+    fn event_type(&self) -> &'static str {
+        match self {
+            Self::A(event) => event.event_type(),
+            Self::B(event) => event.event_type(),
+            Self::C(event) => event.event_type(),
+        }
+    }
 }
 
 impl<A, B, C> serde::Serialize for Either3<A, B, C>
 where
-	A: Event,
-	B: Event,
-	C: Event,
+    A: Event,
+    B: Event,
+    C: Event,
 {
-	fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-	where
-		S: serde::Serializer,
-	{
-		match self {
-			Self::A(event) => event.serialize(serializer),
-			Self::B(event) => event.serialize(serializer),
-			Self::C(event) => event.serialize(serializer),
-		}
-	}
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::A(event) => event.serialize(serializer),
+            Self::B(event) => event.serialize(serializer),
+            Self::C(event) => event.serialize(serializer),
+        }
+    }
 }
 
 pub trait Aggregate {
@@ -183,7 +183,7 @@ where
                 let erased: Vec<&dyn ErasedEvent> =
                     owned.iter().map(|e| e as &dyn ErasedEvent).collect();
                 match commit_lease.commit_events(&erased).await? {
-					CommitResult::Committed => {
+                    CommitResult::Committed => {
                         return Ok(Ok(output));
                     }
                     CommitResult::ConcurrencyConflict => {
@@ -217,8 +217,8 @@ where
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommitResult {
-	Committed,
-	ConcurrencyConflict,
+    Committed,
+    ConcurrencyConflict,
 }
 
 #[allow(async_fn_in_trait)]
@@ -240,8 +240,5 @@ pub trait EventStore {
 pub trait CommitLease {
     type Err: Error + Send + Sync + 'static;
 
-    async fn commit_events(
-        self,
-        events: &[&dyn ErasedEvent],
-    ) -> Result<CommitResult, Self::Err>;
+    async fn commit_events(self, events: &[&dyn ErasedEvent]) -> Result<CommitResult, Self::Err>;
 }

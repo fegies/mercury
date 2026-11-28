@@ -1,7 +1,7 @@
 use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::StatusCode;
 use axum::http::header::{self, HeaderName};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use tower_sessions::Session;
@@ -21,11 +21,7 @@ const X_FORWARDED_PROTO: HeaderName = HeaderName::from_static("x-forwarded-proto
 const X_FORWARDED_HOST: HeaderName = HeaderName::from_static("x-forwarded-host");
 
 pub fn redirect_to(location: impl Into<String>) -> Response {
-    (
-        [(header::LOCATION, location.into())],
-        StatusCode::FOUND,
-    )
-        .into_response()
+    ([(header::LOCATION, location.into())], StatusCode::FOUND).into_response()
 }
 
 // Mirrors the C# Url.IsLocalUrl check the /api/login handler applies to
@@ -44,7 +40,10 @@ fn peer_ip(parts: &Parts) -> IpAddr {
 }
 
 fn header_str<'a>(parts: &'a Parts, name: &HeaderName) -> Option<&'a str> {
-    parts.headers.get(name).and_then(|value| value.to_str().ok())
+    parts
+        .headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
 }
 
 pub fn forwarded_base_url(parts: &Parts, config: &AppConfig) -> String {

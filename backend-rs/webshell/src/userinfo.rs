@@ -1,12 +1,12 @@
 use appcore::state::UserState;
-use axum::extract::State;
 use axum::Json;
+use axum::extract::State;
 use serde::Serialize;
 use tower_sessions::Session;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::auth::{is_admin, session_roles, CurrentUser};
+use crate::auth::{CurrentUser, is_admin, session_roles};
 use crate::error::WebshellError;
 use crate::state::AppState;
 
@@ -118,7 +118,10 @@ mod tests {
         let me = map_me(Uuid::new_v4(), &user, &[]);
         let json = serde_json::to_value(&me).unwrap();
         assert_eq!(json["userinfo"]["email"], serde_json::Value::Null);
-        assert_eq!(json["userinfo"]["profilePictureUrl"], serde_json::Value::Null);
+        assert_eq!(
+            json["userinfo"]["profilePictureUrl"],
+            serde_json::Value::Null
+        );
         assert_eq!(json["canStartAuctions"], serde_json::Value::Bool(false));
     }
 

@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use utoipa::{OpenApi, ToSchema};
+use uuid::Uuid;
 
 use webshell::{auctions, error::ProblemDetails, userinfo};
 

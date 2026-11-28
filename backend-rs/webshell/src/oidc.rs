@@ -1,19 +1,17 @@
-
 use appcore::evaluators::ProvisionUser;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use openidconnect::core::{
-    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim,
-    CoreJwsSigningAlgorithm, CoreJweContentEncryptionAlgorithm, CoreJsonWebKey,
-    CoreResponseType, CoreRevocationErrorResponse, CoreRevocableToken,
-    CoreTokenIntrospectionResponse, CoreTokenType,
+    CoreAuthDisplay, CoreAuthPrompt, CoreErrorResponseType, CoreGenderClaim, CoreJsonWebKey,
+    CoreJweContentEncryptionAlgorithm, CoreJwsSigningAlgorithm, CoreResponseType,
+    CoreRevocableToken, CoreRevocationErrorResponse, CoreTokenIntrospectionResponse, CoreTokenType,
 };
 use openidconnect::url::Url;
 use openidconnect::{
     AdditionalClaims, AuthenticationFlow, AuthorizationCode, Client, ClientId, ClientSecret,
-    CsrfToken, EndSessionUrl, EmptyExtraTokenFields, IdTokenClaims, IdTokenFields, IssuerUrl,
+    CsrfToken, EmptyExtraTokenFields, EndSessionUrl, IdTokenClaims, IdTokenFields, IssuerUrl,
     LocalizedClaim, LogoutRequest, Nonce, OAuth2TokenResponse, PostLogoutRedirectUrl,
     ProviderMetadataWithLogout, RedirectUrl, Scope, StandardErrorResponse, StandardTokenResponse,
     SubjectIdentifier, TokenResponse, UserInfoClaims,
@@ -141,8 +139,9 @@ pub async fn discover(
     config: &OidcConfig,
     http: &reqwest::Client,
 ) -> Result<(DiscoveredOidcClient, Option<EndSessionUrl>), String> {
-    let issuer_url = IssuerUrl::new(config.authority_url.clone())
-        .map_err(|error| format!("MERCURY_OIDC_AUTHORITY_URL is not a valid issuer URL: {error}."))?;
+    let issuer_url = IssuerUrl::new(config.authority_url.clone()).map_err(|error| {
+        format!("MERCURY_OIDC_AUTHORITY_URL is not a valid issuer URL: {error}.")
+    })?;
 
     let metadata = ProviderMetadataWithLogout::discover_async(issuer_url, http)
         .await
@@ -172,13 +171,18 @@ pub async fn discover(
     .set_auth_uri(metadata.authorization_endpoint().clone())
     .set_token_uri(token_endpoint)
     .set_user_info_url(userinfo_endpoint)
-    .set_redirect_uri(RedirectUrl::new("http://localhost/api/signin-oidc".to_string())
-        .map_err(|error| format!("failed to build the initial redirect URL: {error}"))?);
+    .set_redirect_uri(
+        RedirectUrl::new("http://localhost/api/signin-oidc".to_string())
+            .map_err(|error| format!("failed to build the initial redirect URL: {error}"))?,
+    );
 
     Ok((client, end_session_endpoint))
 }
 
-fn redirected_client(state: &AppState, parts: &Parts) -> Result<DiscoveredOidcClient, WebshellError> {
+fn redirected_client(
+    state: &AppState,
+    parts: &Parts,
+) -> Result<DiscoveredOidcClient, WebshellError> {
     let base_url = forwarded_base_url(parts, &state.config);
     let redirect_url = RedirectUrl::new(format!("{base_url}/api/signin-oidc"))
         .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
@@ -315,7 +319,9 @@ pub async fn signin_oidc(
         .map_err(|error| oidc_error("the token exchange failed", &error))?;
 
     let id_token = token_response.id_token().ok_or_else(|| {
-        WebshellError::Internal(Some("the token response did not contain an ID token.".into()))
+        WebshellError::Internal(Some(
+            "the token response did not contain an ID token.".into(),
+        ))
     })?;
     let nonce = Nonce::new(nonce);
     let id_token_claims = id_token
@@ -355,10 +361,17 @@ pub async fn signin_oidc(
 
     match outcome {
         Ok(Ok(result)) => {
-            let mut provisioned =
-                ProvisionedClaims { local_userid: result.user_id, roles: Vec::new() };
+            let mut provisioned = ProvisionedClaims {
+                local_userid: result.user_id,
+                roles: Vec::new(),
+            };
             state.provisioner.apply_claims(&mut provisioned, &input);
-            session::insert(&session, session::LOCAL_USERID_KEY, provisioned.local_userid).await?;
+            session::insert(
+                &session,
+                session::LOCAL_USERID_KEY,
+                provisioned.local_userid,
+            )
+            .await?;
             session::insert(&session, session::ROLES_KEY, provisioned.roles).await?;
             session::remove(&session, session::CSRF_KEY).await?;
             session::remove(&session, session::NONCE_KEY).await?;
@@ -448,18 +461,18 @@ pub async fn logout(
         None => return challenge(&session, &parts, &state).await,
     }
 
-    session.flush().await.map_err(|error| session_error(&error))?;
+    session
+        .flush()
+        .await
+        .map_err(|error| session_error(&error))?;
 
     let idp_requested = query
         .idp
         .is_some_and(|value| value.eq_ignore_ascii_case("true") || value == "1");
-    if idp_requested
-        && let Some(end_session_endpoint) = &state.end_session
-    {
+    if idp_requested && let Some(end_session_endpoint) = &state.end_session {
         let base_url = forwarded_base_url(&parts, &state.config);
-        let post_logout_redirect_uri =
-            PostLogoutRedirectUrl::new(format!("{base_url}/signedout"))
-                .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
+        let post_logout_redirect_uri = PostLogoutRedirectUrl::new(format!("{base_url}/signedout"))
+            .map_err(|error| WebshellError::Internal(Some(error.to_string())))?;
         let end_session_url = LogoutRequest::from(end_session_endpoint.clone())
             .set_post_logout_redirect_uri(post_logout_redirect_uri)
             .http_get_url();
@@ -500,10 +513,13 @@ mod tests {
 
     #[test]
     fn authorize_url_carries_the_challenge_parameters() {
-        let (url, _csrf, _nonce) =
-            build_authorize_url(&test_client(), "https://backend.example").expect("url should build");
+        let (url, _csrf, _nonce) = build_authorize_url(&test_client(), "https://backend.example")
+            .expect("url should build");
         let url = url.to_string();
-        assert!(url.starts_with("https://idp.example.com/authorize?"), "{url}");
+        assert!(
+            url.starts_with("https://idp.example.com/authorize?"),
+            "{url}"
+        );
         assert!(url.contains("response_type=code"), "{url}");
         assert!(url.contains("client_id=client-id"), "{url}");
         assert!(
@@ -534,8 +550,8 @@ mod tests {
             ["role.admin"]
         );
 
-        let extra: OidcExtraClaims = serde_json::from_value(serde_json::json!({}))
-            .expect("missing roles should parse");
+        let extra: OidcExtraClaims =
+            serde_json::from_value(serde_json::json!({})).expect("missing roles should parse");
         assert_eq!(extra.roles, None);
 
         let extra: OidcExtraClaims = serde_json::from_value(serde_json::json!({

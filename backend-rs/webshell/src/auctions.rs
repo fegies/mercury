@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 
+use appcore::evaluators::{
+    AddImages, BidResult, CancelAuction, CloseAuction, CreateAuction, ExtendAuctionClose, PlaceBid,
+    RemoveImages, UpdateAuction,
+};
 use appcore::events::{
-    AuctionCancelled, AuctionClosed, AuctionCloseExtended, AuctionCreated, AuctionCloseReason,
+    AuctionCancelled, AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionCreated,
     AuctionImageRef, AuctionImagesAdded, AuctionImagesRemoved, AuctionUpdated, BidPlaced,
 };
 use appcore::events::{DecodedEvent, decode};
-use appcore::evaluators::{
-    AddImages, BidResult, CancelAuction, CloseAuction, CreateAuction, ExtendAuctionClose,
-    PlaceBid, RemoveImages, UpdateAuction,
-};
 use appcore::services::AuctionSummary;
 use axum::extract::{Multipart, Path, State};
 use axum::http::header;
@@ -26,8 +26,8 @@ use wellspring_store_postgres::StoredEvent;
 
 use crate::auth::{AdminUser, CurrentUser, is_admin, session_roles};
 use crate::error::{ProblemDetails, WebshellError};
-use crate::store::StoreHandle;
 use crate::state::AppState;
+use crate::store::StoreHandle;
 
 pub const IMAGE_AREA: &str = "auctions";
 pub const PROFILE_PICTURE_AREA: &str = "users";
@@ -540,7 +540,11 @@ pub async fn serve_image(
     if !is_admin(&session_roles(&session).await) && !auction_state.is_published {
         return Err(WebshellError::NotFound(None));
     }
-    if !auction_state.images.iter().any(|image| image.id == image_id) {
+    if !auction_state
+        .images
+        .iter()
+        .any(|image| image.id == image_id)
+    {
         return Err(WebshellError::NotFound(None));
     }
     serve_blob(state.image_storage.as_ref(), IMAGE_AREA, image_id).await
@@ -589,7 +593,8 @@ fn auction_ids_from_events(events: &[StoredEvent]) -> Vec<Uuid> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for event in events.iter().take(LIST_LIMIT as usize) {
-        let Ok(DecodedEvent::AuctionCreated(created)) = decode(&event.event_type, &event.payload) else {
+        let Ok(DecodedEvent::AuctionCreated(created)) = decode(&event.event_type, &event.payload)
+        else {
             continue;
         };
         if seen.insert(created.auction_id) {
@@ -693,11 +698,14 @@ mod tests {
             is_highest_bidder: true,
         };
         let json = serde_json::to_value(BidResultDto::from(result)).unwrap();
-        assert_eq!(json, serde_json::json!({
-            "currentBid": 10.0,
-            "myHighest": 11.0,
-            "isHighestBidder": true,
-        }));
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "currentBid": 10.0,
+                "myHighest": 11.0,
+                "isHighestBidder": true,
+            })
+        );
     }
 
     #[tokio::test]
@@ -712,7 +720,10 @@ mod tests {
         ));
         let storage = FsImageStorage::new(base.clone());
         let mut source: &[u8] = b"blob-bytes";
-        let id = storage.store(PROFILE_PICTURE_AREA, &mut source).await.unwrap();
+        let id = storage
+            .store(PROFILE_PICTURE_AREA, &mut source)
+            .await
+            .unwrap();
 
         let response = serve_blob(&storage, PROFILE_PICTURE_AREA, id)
             .await
@@ -726,7 +737,9 @@ mod tests {
             response.headers().get(header::CACHE_CONTROL).unwrap(),
             "private, max-age=86400"
         );
-        let body = axum::body::to_bytes(response.into_body(), 64).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
         assert_eq!(body.as_ref(), b"blob-bytes");
 
         let missing = serve_blob(&storage, PROFILE_PICTURE_AREA, Uuid::nil())
@@ -802,9 +815,6 @@ mod tests {
         let events: Vec<StoredEvent> = (0..LIST_LIMIT + 10)
             .map(|sequence_id| created_auction_event(Uuid::from_u128(sequence_id as u128)))
             .collect();
-        assert_eq!(
-            auction_ids_from_events(&events).len(),
-            LIST_LIMIT as usize
-        );
+        assert_eq!(auction_ids_from_events(&events).len(), LIST_LIMIT as usize);
     }
 }

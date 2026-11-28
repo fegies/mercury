@@ -40,7 +40,10 @@ where
 {
     /// Reads every event of one event type in sequence order. Deliberately
     /// unbounded: callers slice what they need (the store stays generic).
-    pub async fn read_events_of_type(&self, event_type: &str) -> Result<Vec<StoredEvent>, PostgresStoreErr> {
+    pub async fn read_events_of_type(
+        &self,
+        event_type: &str,
+    ) -> Result<Vec<StoredEvent>, PostgresStoreErr> {
         let client = &*self.client;
 
         let rows = client
@@ -187,8 +190,7 @@ where
     }
 }
 
-impl<'a> CommitLease for PostgresCommitLease<'a>
-{
+impl<'a> CommitLease for PostgresCommitLease<'a> {
     type Err = PostgresStoreErr;
 
     async fn commit_events(
@@ -204,15 +206,12 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
             validate_payload(event.event_type(), &payload)?;
         }
 
-        let lock_keys = extract_lock_keys(
-            self.selectors
-                .iter()
-                .map(|s| s.dimensions())
-                .chain(events.iter().map(|e| {
-                    let erased_payload: &dyn Serialize = *e;
-                    erased_payload
-                })),
-        );
+        let lock_keys = extract_lock_keys(self.selectors.iter().map(|s| s.dimensions()).chain(
+            events.iter().map(|e| {
+                let erased_payload: &dyn Serialize = *e;
+                erased_payload
+            }),
+        ));
 
         let transaction = self.client.transaction().await?;
 
@@ -233,8 +232,7 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
          			SELECT 1 FROM app_events
          			WHERE ({}) AND sequence_id > ${}
          		)",
-                    predicate,
-                    placeholder,
+                    predicate, placeholder,
                 );
 
                 let mut rows = pin!(transaction.query_typed_raw(&statement, params).await?);
@@ -270,17 +268,19 @@ impl<'a> CommitLease for PostgresCommitLease<'a>
             let erased_payload: &dyn Serialize = *event;
             writer
                 .as_mut()
-				.write_raw([
-					&event.event_type() as &dyn ToSql,
-					&Json(Wrapper { inner: erased_payload }),
-				])
+                .write_raw([
+                    &event.event_type() as &dyn ToSql,
+                    &Json(Wrapper {
+                        inner: erased_payload,
+                    }),
+                ])
                 .await?;
         }
 
-		writer.finish().await?;
-		transaction.commit().await?;
+        writer.finish().await?;
+        transaction.commit().await?;
 
-		Ok(wellspring::CommitResult::Committed)
+        Ok(wellspring::CommitResult::Committed)
     }
 }
 
@@ -305,42 +305,44 @@ impl serde::Serialize for Wrapper<'_> {
 }
 
 fn payload_value(event: &dyn ErasedEvent) -> Result<serde_json::Value, PostgresStoreErr> {
-	let mut json = serde_json::Serializer::new(Vec::new());
-	{
-		let mut erased = <dyn erased_serde::Serializer>::erase(&mut json);
-		event
-			.erased_serialize(&mut erased)
-			.map_err(|error| SerializationError(Box::new(error)))?;
-	}
-	serde_json::from_slice(&json.into_inner()).map_err(|error| SerializationError(Box::new(error)))
+    let mut json = serde_json::Serializer::new(Vec::new());
+    {
+        let mut erased = <dyn erased_serde::Serializer>::erase(&mut json);
+        event
+            .erased_serialize(&mut erased)
+            .map_err(|error| SerializationError(Box::new(error)))?;
+    }
+    serde_json::from_slice(&json.into_inner()).map_err(|error| SerializationError(Box::new(error)))
 }
 
-fn validate_payload(
-	event_type: &str,
-	payload: &serde_json::Value,
-) -> Result<(), PostgresStoreErr> {
-	let Some(properties) = payload.as_object() else {
-		return Err(PostgresStoreErr::InvalidPayload(format!(
-			"Event {event_type} must serialize to a JSON object."
-		)));
-	};
+fn validate_payload(event_type: &str, payload: &serde_json::Value) -> Result<(), PostgresStoreErr> {
+    let Some(properties) = payload.as_object() else {
+        return Err(PostgresStoreErr::InvalidPayload(format!(
+            "Event {event_type} must serialize to a JSON object."
+        )));
+    };
 
-	let has_scalar = properties.values().any(|value| {
-		matches!(
-			value,
-			serde_json::Value::String(_) | serde_json::Value::Number(_) | serde_json::Value::Bool(_)
-		)
-	});
-	if !has_scalar {
-		return Err(PostgresStoreErr::InvalidPayload(format!(
-			"Event {event_type} must carry at least one top-level scalar property."
-		)));
-	}
+    let has_scalar = properties.values().any(|value| {
+        matches!(
+            value,
+            serde_json::Value::String(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::Bool(_)
+        )
+    });
+    if !has_scalar {
+        return Err(PostgresStoreErr::InvalidPayload(format!(
+            "Event {event_type} must carry at least one top-level scalar property."
+        )));
+    }
 
-	Ok(())
+    Ok(())
 }
 
-async fn with_boundary_predicate<'a, T, TF>(selectors: &[&'a dyn wellspring::EventSelector], cb: TF) -> T
+async fn with_boundary_predicate<'a, T, TF>(
+    selectors: &[&'a dyn wellspring::EventSelector],
+    cb: TF,
+) -> T
 where
     TF: for<'i> AsyncFnOnce(String, Vec<(&'i dyn ToSql, Type)>) -> T,
 {
@@ -358,21 +360,21 @@ where
 
     let n = params.len();
 
-	let params: Vec<_> = params
-		.iter()
-		.flat_map(|(t, c)| {
-			[
-				(t as &dyn ToSql, Type::TEXT_ARRAY),
-				(c as &dyn ToSql, Type::JSONB),
-			]
-		})
-		.collect();
+    let params: Vec<_> = params
+        .iter()
+        .flat_map(|(t, c)| {
+            [
+                (t as &dyn ToSql, Type::TEXT_ARRAY),
+                (c as &dyn ToSql, Type::JSONB),
+            ]
+        })
+        .collect();
 
-	if selectors.is_empty() {
-		return cb("FALSE".to_owned(), params).await;
-	}
+    if selectors.is_empty() {
+        return cb("FALSE".to_owned(), params).await;
+    }
 
-	let mut predicate = String::new();
+    let mut predicate = String::new();
     for i in 1..=n {
         if i > 1 {
             predicate.push_str(" OR ");

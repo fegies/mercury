@@ -4,7 +4,7 @@
 # small entrypoint script under tini (PID 1):
 #   - nginx reverse proxy (port 8080, the only exposed port)
 #   - SvelteKit frontend (adapter-node, 127.0.0.1:3000)
-#   - ASP.NET Core backend (127.0.0.1:5023)
+#   - Rust webshell backend (127.0.0.1:5023)
 #
 # Build & load:
 #   nix build .#container
@@ -29,7 +29,7 @@
 #     restart policy, e.g. podman run --restart=on-failure).
 #   - No privileges required: no capabilities, no cgroup configuration.
 #   - Configuration is passed as environment variables (e.g.
-#     ConnectionStrings__DefaultConnection, OidcConfig__AuthorityUrl); see
+#     MERCURY_DATABASE_URL, MERCURY_OIDC_AUTHORITY_URL); see
 #     docs/DEPLOYMENT.md.
 {
   lib,
@@ -67,7 +67,7 @@
       server_tokens off;
       # Photo uploads are POSTed as multipart bodies and re-sent to the
       # backend by the SvelteKit server, so they traverse this proxy twice.
-      # Aligned with ASP.NET's 30 MB default request size limit and the
+      # Aligned with the backend's 30 MiB request limit and the
       # adapter-node BODY_SIZE_LIMIT set in the image environment.
       client_max_body_size 30m;
       client_body_temp_path /tmp/nginx/client_body;
@@ -128,7 +128,7 @@
           try_files $uri =404;
         }
 
-        # Backend (ASP.NET Core). The backend also emits
+        # Backend (Rust webshell). The backend also emits
         # X-Accel-Buffering: no on the SSE stream, which nginx honors.
         location /api/ {
           proxy_pass http://127.0.0.1:5023;
@@ -178,7 +178,7 @@
     runtimeInputs = [busybox];
 
     text = ''
-      mkdir -p ${stateDir}/data/images ${stateDir}/tmp ${stateDir}/.aspnet/DataProtection-Keys
+      mkdir -p ${stateDir}/data/images ${stateDir}/tmp
       mkdir -p /tmp/nginx/client_body /tmp/nginx/proxy
 
       ${nginx}/bin/nginx -c /etc/nginx/nginx.conf &
@@ -206,6 +206,8 @@ in
       entrypoint
       busybox
       mercury-etc
+      # The backend's HTTP client (rustls) verifies OIDC/TLS peers against
+      # the system trust store.
       cacert
     ];
 
@@ -213,15 +215,13 @@ in
       # Directory skeleton, pre-owned by the service user so fresh named
       # volumes start out writable (bind mounts must be chowned to 1000:1000
       # on the host).
-      mkdir -p root tmp var/lib/mercury/data/images var/lib/mercury/tmp \
-               var/lib/mercury/.aspnet/DataProtection-Keys
+      mkdir -p root tmp var/lib/mercury/data/images var/lib/mercury/tmp
     '';
 
     fakeRootCommands = ''
       chmod 1777 tmp
       chmod 700 root
-      chown 1000:1000 var/lib/mercury var/lib/mercury/data/images var/lib/mercury/tmp \
-        var/lib/mercury/.aspnet var/lib/mercury/.aspnet/DataProtection-Keys
+      chown 1000:1000 var/lib/mercury var/lib/mercury/data/images var/lib/mercury/tmp
     '';
 
     config = {
@@ -244,13 +244,13 @@ in
         # SSR API calls target the backend directly over the internal
         # loopback, so the frontend never dials the public origin.
         "MERCURY_BACKEND_URL=http://127.0.0.1:5023"
-        "ASPNETCORE_ENVIRONMENT=Production"
-        "ASPNETCORE_URLS=http://127.0.0.1:5023"
-        "ImageStorage__BasePath=${stateDir}/data/images"
+        "MERCURY_BIND_URL=http://127.0.0.1:5023"
+        "MERCURY_ENVIRONMENT=production"
+        "MERCURY_IMAGE_STORAGE_BASE_PATH=${stateDir}/data/images"
         "TMPDIR=${stateDir}/tmp"
         # Photo uploads traverse the node server (SSR re-sends them to the
         # backend); adapter-node defaults to 512 KiB. 30 MiB matches the
-        # nginx client_max_body_size and ASP.NET's default request limit.
+        # nginx client_max_body_size and the backend's request limit.
         "BODY_SIZE_LIMIT=30M"
       ];
 

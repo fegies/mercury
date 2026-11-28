@@ -72,13 +72,19 @@
                 frontend.exec = "cd frontend && exec npm run dev";
               };
 
-              # Dev default for the backend's PostgreSQL connection string:
-              # devenv's postgres is socket-only (no TCP) with trust auth for
-              # the current OS user, and appsettings.json intentionally ships
-              # no connection string. Npgsql resolves Host as a Unix-socket
-              # directory; the socket only exists while `devenv up` is running.
+              # Dev defaults for the Rust backend (backend-rs/webshell):
+              # devenv's postgres is socket-only (no TCP) with trust auth
+              # for the current OS user. tokio-postgres reaches it through
+              # the URL's host query parameter, whose value is the socket
+              # directory; the socket only exists while `devenv up` is
+              # running. The OIDC variables stay unset — start the mock IdP
+              # (`nix run .#oidc-provider-mock -- -H 127.0.0.1 -p 9400`)
+              # and export MERCURY_OIDC_* by hand before running the
+              # backend.
               enterShell = ''
-                export ConnectionStrings__DefaultConnection="Host=''${DEVENV_ROOT:-$PWD}/.devenv/run/postgres;Port=5432;Database=mercury;Username=$(id -un)"
+                export MERCURY_BIND_URL="http://127.0.0.1:5023"
+                export MERCURY_ENVIRONMENT="development"
+                export MERCURY_DATABASE_URL="postgres://$(id -un)@/mercury?host=''${DEVENV_ROOT:-$PWD}/.devenv/run/postgres&port=5432"
               '';
             }
           ];
@@ -94,9 +100,9 @@
       in {
         devenv-up = self.devShells.${system}.default.config.procfileScript;
 
-        # The API backend (ASP.NET Core).
+        # The API backend (Rust webshell).
         server = pkgs.callPackage (import ./nix/backend_package.nix) {
-          sources = ./backend;
+          sources = ./backend-rs;
         };
         # alias matching the rest of the repo
         inherit backend;
@@ -104,7 +110,7 @@
         inherit frontend;
 
         # All-in-one rootless OCI container: nginx reverse proxy + SvelteKit
-        # frontend + ASP.NET Core backend, started by an entrypoint script
+        # frontend + Rust webshell backend, started by an entrypoint script
         # under tini as PID 1. See docs/DEPLOYMENT.md.
         container = pkgs.callPackage (import ./nix/container.nix) {
           inherit backend frontend;
@@ -112,25 +118,6 @@
 
         # Mock OpenID Connect provider used by the integration tests.
         oidc-provider-mock = pkgs.callPackage (import ./nix/oidc_mock.nix) {};
-
-        # Regenerates nix/deps.json (nugetDeps for the backend) by restoring the
-        # project with a network-enabled dotnet and converting the restored
-        # packages to nixpkgs' nuget-to-json format. Run OUTSIDE the nix
-        # builder sandbox (which has no network):
-        #   nix run .#gen-deps -- backend/webshell/webshell.csproj nix/deps.json
-        gen-deps = pkgs.writeShellScriptBin "gen-deps" ''
-          set -euo pipefail
-          export PATH=${pkgs.dotnet-sdk_10}/bin:${pkgs.nuget-to-json}/bin:$PATH
-          work=$(mktemp -d)
-          export DOTNET_CLI_HOME="$work/dotnet-home"
-          export NUGET_PACKAGES="$work/restore-pkgs"
-          mkdir -p "$DOTNET_CLI_HOME" "$NUGET_PACKAGES"
-          trap 'rm -rf "$work"' EXIT
-          project=''${1:?usage: gen-deps <csproj> <out.json>}
-          out=''${2:?usage: gen-deps <csproj> <out.json>}
-          dotnet restore "$project" -p:ContinuousIntegrationBuild=true -p:Deterministic=true >&2
-          nuget-to-json "$NUGET_PACKAGES" > "$out"
-        '';
       });
 
     tests =

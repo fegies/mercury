@@ -1,4 +1,14 @@
-use webshell::{AppConfig, build_router};
+use std::sync::Arc;
+
+use deadpool_postgres::{Config as PoolConfig, Runtime};
+use tokio_postgres::NoTls;
+use webshell::config::ProviderType;
+use webshell::image_storage::FsImageStorage;
+use webshell::oidc;
+use webshell::provisioning::{
+    EntraUserProvisioner, GenericUserProvisioner, UserProvisioner, ZitadelUserProvisioner,
+};
+use webshell::{AppConfig, AppState, build_router};
 
 #[tokio::main]
 async fn main() {
@@ -17,23 +27,98 @@ async fn main() {
         }
     };
 
-    let listener = match tokio::net::TcpListener::bind(config.bind_addr).await {
-        Ok(listener) => listener,
-        Err(error) => {
-            eprintln!("failed to bind {}: {error}", config.bind_addr);
+    let pool = match build_pool(&config) {
+        Ok(pool) => pool,
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(message) = create_schema(&pool).await {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
+
+    let image_storage = Arc::new(FsImageStorage::new(config.image_storage_base_path.clone()));
+    let http = reqwest::Client::builder()
+        // The OIDC traffic must not silently follow cross-origin redirects.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|error| {
+            eprintln!("failed to build the HTTP client: {error}");
+            std::process::exit(1);
+        });
+
+    let (oidc, end_session) = match oidc::discover(&config.oidc, &http).await {
+        Ok(discovered) => discovered,
+        Err(message) => {
+            eprintln!("{message}");
             std::process::exit(1);
         }
     };
 
-    tracing::info!("listening on {}", config.bind_addr);
+    let provisioner: Arc<dyn UserProvisioner> = match config.oidc.provider_type {
+        ProviderType::Generic => Arc::new(GenericUserProvisioner),
+        ProviderType::Zitadel => Arc::new(ZitadelUserProvisioner),
+        ProviderType::Entra => Arc::new(EntraUserProvisioner::new(
+            GenericUserProvisioner,
+            image_storage.clone(),
+            http.clone(),
+        )),
+    };
 
-    axum::serve(listener, build_router(&config))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .unwrap_or_else(|error| {
-            eprintln!("server error: {error}");
+    let auction_config = config.auction_config;
+    let store = webshell::store::StoreHandle::start(pool, auction_config);
+
+    let state = AppState {
+        config,
+        store,
+        oidc: Arc::new(oidc),
+        end_session,
+        http,
+        provisioner,
+        image_storage,
+        auction_config,
+    };
+
+    let listener = match tokio::net::TcpListener::bind(state.config.bind_addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("failed to bind {}: {error}", state.config.bind_addr);
             std::process::exit(1);
-        });
+        }
+    };
+
+    tracing::info!("listening on {}", state.config.bind_addr);
+
+    axum::serve(
+        listener,
+        build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .unwrap_or_else(|error| {
+        eprintln!("server error: {error}");
+        std::process::exit(1);
+    });
+}
+
+fn build_pool(config: &AppConfig) -> Result<deadpool_postgres::Pool, String> {
+    let mut pool_config = PoolConfig::new();
+    pool_config.url = Some(config.database_url.clone());
+    pool_config
+        .create_pool(Some(Runtime::Tokio1), NoTls)
+        .map_err(|error| format!("failed to create the database pool: {error}"))
+}
+
+async fn create_schema(pool: &deadpool_postgres::Pool) -> Result<(), String> {
+    let client = pool
+        .get()
+        .await
+        .map_err(|error| format!("failed to connect to the database: {error}"))?;
+    wellspring_store_postgres::create_schema(&client)
+        .await
+        .map_err(|error| format!("failed to create the event store schema: {error}"))
 }
 
 async fn shutdown_signal() {

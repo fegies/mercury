@@ -79,6 +79,13 @@ export class BackendClient extends HeyApiClient {
     }
     
     /**
+     * Serves an auction image by id. The image must belong to the auction in the URL; images of unpublished auctions are only visible to admins.
+     */
+    public getApiAuctionsByAuctionIdImagesByImageId<ThrowOnError extends boolean = false>(options: Options<GetApiAuctionsByAuctionIdImagesByImageIdData, ThrowOnError>): RequestResult<GetApiAuctionsByAuctionIdImagesByImageIdResponses, GetApiAuctionsByAuctionIdImagesByImageIdErrors, ThrowOnError> {
+        return (options.client ?? this.client).get<GetApiAuctionsByAuctionIdImagesByImageIdResponses, GetApiAuctionsByAuctionIdImagesByImageIdErrors, ThrowOnError>({ url: '/api/auctions/{auctionId}/images/{imageId}', ...options });
+    }
+    
+    /**
      * Returns a single auction by id.
      */
     public getApiAuctionsById<ThrowOnError extends boolean = false>(options: Options<GetApiAuctionsByIdData, ThrowOnError>): RequestResult<GetApiAuctionsByIdResponses, GetApiAuctionsByIdErrors, ThrowOnError> {
@@ -86,8 +93,7 @@ export class BackendClient extends HeyApiClient {
     }
     
     /**
-     * Updates the mutable fields of an auction. Closed auctions cannot be updated.
-     * The closure time is updated via a dedicated extension endpoint below.
+     * Updates the mutable fields of an auction. Closed auctions cannot be updated. The closure time is updated via a dedicated extension endpoint below.
      */
     public patchApiAuctionsById<ThrowOnError extends boolean = false>(options: Options<PatchApiAuctionsByIdData, ThrowOnError>): RequestResult<PatchApiAuctionsByIdResponses, PatchApiAuctionsByIdErrors, ThrowOnError> {
         return (options.client ?? this.client).patch<PatchApiAuctionsByIdResponses, PatchApiAuctionsByIdErrors, ThrowOnError>({
@@ -101,8 +107,35 @@ export class BackendClient extends HeyApiClient {
     }
     
     /**
-     * Extends the closure time of an open auction. The new closure time must be later than
-     * the current one; the closure date can only be moved further out, never closer.
+     * Places a maximum bid on an auction and returns the resulting bid state.
+     */
+    public postApiAuctionsByIdBid<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdBidData, ThrowOnError>): RequestResult<PostApiAuctionsByIdBidResponses, PostApiAuctionsByIdBidErrors, ThrowOnError> {
+        return (options.client ?? this.client).post<PostApiAuctionsByIdBidResponses, PostApiAuctionsByIdBidErrors, ThrowOnError>({
+            url: '/api/auctions/{id}/bid',
+            ...options,
+            headers: {
+                'Content-Type': 'application/json',
+                ...options.headers
+            }
+        });
+    }
+    
+    /**
+     * Cancels an open auction. The auction is closed permanently without a winner.
+     */
+    public postApiAuctionsByIdCancel<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdCancelData, ThrowOnError>): RequestResult<PostApiAuctionsByIdCancelResponses, PostApiAuctionsByIdCancelErrors, ThrowOnError> {
+        return (options.client ?? this.client).post<PostApiAuctionsByIdCancelResponses, PostApiAuctionsByIdCancelErrors, ThrowOnError>({ url: '/api/auctions/{id}/cancel', ...options });
+    }
+    
+    /**
+     * Closes an auction permanently.
+     */
+    public postApiAuctionsByIdClose<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdCloseData, ThrowOnError>): RequestResult<PostApiAuctionsByIdCloseResponses, PostApiAuctionsByIdCloseErrors, ThrowOnError> {
+        return (options.client ?? this.client).post<PostApiAuctionsByIdCloseResponses, PostApiAuctionsByIdCloseErrors, ThrowOnError>({ url: '/api/auctions/{id}/close', ...options });
+    }
+    
+    /**
+     * Extends the closure time of an open auction. The new closure time must be later than the current one; the closure date can only be moved further out, never closer.
      */
     public postApiAuctionsByIdExtendClose<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdExtendCloseData, ThrowOnError>): RequestResult<PostApiAuctionsByIdExtendCloseResponses, PostApiAuctionsByIdExtendCloseErrors, ThrowOnError> {
         return (options.client ?? this.client).post<PostApiAuctionsByIdExtendCloseResponses, PostApiAuctionsByIdExtendCloseErrors, ThrowOnError>({
@@ -138,47 +171,7 @@ export class BackendClient extends HeyApiClient {
     }
     
     /**
-     * Closes an auction permanently.
-     */
-    public postApiAuctionsByIdClose<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdCloseData, ThrowOnError>): RequestResult<PostApiAuctionsByIdCloseResponses, PostApiAuctionsByIdCloseErrors, ThrowOnError> {
-        return (options.client ?? this.client).post<PostApiAuctionsByIdCloseResponses, PostApiAuctionsByIdCloseErrors, ThrowOnError>({ url: '/api/auctions/{id}/close', ...options });
-    }
-    
-    /**
-     * Cancels an open auction. The auction is closed permanently without a winner.
-     */
-    public postApiAuctionsByIdCancel<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdCancelData, ThrowOnError>): RequestResult<PostApiAuctionsByIdCancelResponses, PostApiAuctionsByIdCancelErrors, ThrowOnError> {
-        return (options.client ?? this.client).post<PostApiAuctionsByIdCancelResponses, PostApiAuctionsByIdCancelErrors, ThrowOnError>({ url: '/api/auctions/{id}/cancel', ...options });
-    }
-    
-    /**
-     * Places a maximum bid on an auction and returns the resulting bid state.
-     */
-    public postApiAuctionsByIdBid<ThrowOnError extends boolean = false>(options: Options<PostApiAuctionsByIdBidData, ThrowOnError>): RequestResult<PostApiAuctionsByIdBidResponses, PostApiAuctionsByIdBidErrors, ThrowOnError> {
-        return (options.client ?? this.client).post<PostApiAuctionsByIdBidResponses, PostApiAuctionsByIdBidErrors, ThrowOnError>({
-            url: '/api/auctions/{id}/bid',
-            ...options,
-            headers: {
-                'Content-Type': 'application/json',
-                ...options.headers
-            }
-        });
-    }
-    
-    /**
-     * Serves an auction image by id. The image must belong to the auction in
-     * the URL; images of unpublished auctions are only visible to admins.
-     */
-    public getApiAuctionsByAuctionIdImagesByImageId<ThrowOnError extends boolean = false>(options: Options<GetApiAuctionsByAuctionIdImagesByImageIdData, ThrowOnError>): RequestResult<GetApiAuctionsByAuctionIdImagesByImageIdResponses, GetApiAuctionsByAuctionIdImagesByImageIdErrors, ThrowOnError> {
-        return (options.client ?? this.client).get<GetApiAuctionsByAuctionIdImagesByImageIdResponses, GetApiAuctionsByAuctionIdImagesByImageIdErrors, ThrowOnError>({ url: '/api/auctions/{auctionId}/images/{imageId}', ...options });
-    }
-    
-    /**
-     * Streams live events to the signed-in user as server-sent events:
-     * targeted notifications (outbid, won, cancelled) and broadcast pings
-     * telling clients that an auction changed and should be refetched.
-     * Transient by design — only events committed while the stream is open
-     * are delivered; clients reconnect automatically.
+     * Streams live events to the signed-in user as server-sent events: targeted notifications (outbid, won, cancelled) and broadcast pings telling clients that an auction changed and should be refetched. Transient by design — only events committed while the stream is open are delivered; clients reconnect automatically.
      */
     public getApiEventsStream<ThrowOnError extends boolean = false>(options?: Options<GetApiEventsStreamData, ThrowOnError, GetApiEventsStreamResponse>): Promise<ServerSentEventsResult<GetApiEventsStreamResponses>> {
         return (options?.client ?? this.client).sse.get<GetApiEventsStreamResponses, GetApiEventsStreamErrors, ThrowOnError>({ url: '/api/events/stream', ...options });

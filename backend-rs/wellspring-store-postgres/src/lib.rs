@@ -27,10 +27,51 @@ impl<C> PostgresStore<C> {
     }
 }
 
+pub struct StoredEvent {
+    pub sequence_id: i64,
+    pub insertion_time: time::OffsetDateTime,
+    pub event_type: String,
+    pub payload: String,
+}
+
+impl<C> PostgresStore<C>
+where
+    C: std::ops::DerefMut<Target = Client>,
+{
+    /// Reads every event of one event type in sequence order. Deliberately
+    /// unbounded: callers slice what they need (the store stays generic).
+    pub async fn read_events_of_type(&self, event_type: &str) -> Result<Vec<StoredEvent>, PostgresStoreErr> {
+        let client = &*self.client;
+
+        let rows = client
+            .query_typed_raw(
+                "SELECT sequence_id, insertion_time, event_type, payload::text
+	            FROM app_events WHERE event_type = $1
+	            ORDER BY sequence_id ASC",
+                [(&event_type as &dyn ToSql, Type::TEXT)],
+            )
+            .await?;
+
+        let mut rows = pin!(rows);
+        let mut events = Vec::new();
+        while let Some(row) = rows.next().await {
+            let row = row?;
+            events.push(StoredEvent {
+                sequence_id: row.get(0),
+                insertion_time: row.get(1),
+                event_type: row.get::<_, &str>(2).to_string(),
+                payload: row.get::<_, &str>(3).to_string(),
+            });
+        }
+
+        Ok(events)
+    }
+}
+
 #[derive(Debug)]
 pub enum PostgresStoreErr {
     PostgresError(tokio_postgres::Error),
-    SerializationError(Box<dyn Error>),
+    SerializationError(Box<dyn Error + Send + Sync>),
     ResponseNotOneRow,
     InvalidPayload(String),
 }
@@ -133,7 +174,9 @@ where
             max_seq_id = sequence_id;
             state
                 .include_event(insertion_time, event_type, payload)
-                .map_err(SerializationError)?;
+                // `Aggregate::include_event` reports a non-Send error box; the
+                // store error must stay Send, so only the message survives.
+                .map_err(|error| SerializationError(error.to_string().into()))?;
         }
 
         Ok(PostgresCommitLease {

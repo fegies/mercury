@@ -1,11 +1,32 @@
 {
-  "openapi": "3.1.1",
+  "openapi": "3.1.0",
   "info": {
     "title": "webshell | backend",
     "version": "1.0.0"
   },
   "paths": {
     "/api/auctions": {
+      "get": {
+        "tags": [
+          "Auction"
+        ],
+        "summary": "Lists all auctions.",
+        "responses": {
+          "200": {
+            "description": "The visible auctions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AuctionSummary"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "Auction"
@@ -17,37 +38,15 @@
               "schema": {
                 "$ref": "#/components/schemas/CreateAuctionRequest"
               }
-            },
-            "text/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateAuctionRequest"
-              }
-            },
-            "application/*+json": {
-              "schema": {
-                "$ref": "#/components/schemas/CreateAuctionRequest"
-              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The new auction id",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "type": "string",
-                  "format": "uuid"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "type": "string",
                   "format": "uuid"
@@ -56,19 +55,9 @@
             }
           },
           "400": {
-            "description": "Bad Request",
+            "description": "The auction request violates an invariant",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -76,304 +65,19 @@
             }
           }
         }
-      },
+      }
+    },
+    "/api/auctions/{auctionId}/images/{imageId}": {
       "get": {
         "tags": [
           "Auction"
         ],
-        "summary": "Lists all auctions.",
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AuctionSummary"
-                  }
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AuctionSummary"
-                  }
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/AuctionSummary"
-                  }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auctions/{id}": {
-      "patch": {
-        "tags": [
-          "Auction"
-        ],
-        "summary": "Updates the mutable fields of an auction. Closed auctions cannot be updated.\nThe closure time is updated via a dedicated extension endpoint below.",
+        "summary": "Serves an auction image by id. The image must belong to the auction in the URL; images of unpublished auctions are only visible to admins.",
         "parameters": [
           {
-            "name": "id",
+            "name": "auctionId",
             "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateAuctionRequest"
-              }
-            },
-            "text/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateAuctionRequest"
-              }
-            },
-            "application/*+json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdateAuctionRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            }
-          }
-        }
-      },
-      "get": {
-        "tags": [
-          "Auction"
-        ],
-        "summary": "Returns a single auction by id.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuctionSummary"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuctionSummary"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AuctionSummary"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Not Found",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auctions/{id}/extend-close": {
-      "post": {
-        "tags": [
-          "Auction"
-        ],
-        "summary": "Extends the closure time of an open auction. The new closure time must be later than\nthe current one; the closure date can only be moved further out, never closer.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtendCloseRequest"
-              }
-            },
-            "text/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtendCloseRequest"
-              }
-            },
-            "application/*+json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExtendCloseRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auctions/{id}/images": {
-      "post": {
-        "tags": [
-          "Auction"
-        ],
-        "summary": "Adds new images to an existing auction.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "format": "uuid"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "multipart/form-data": {
-              "schema": {
-                "type": "object",
-                "properties": {
-                  "Files": {
-                    "type": "array",
-                    "items": {
-                      "$ref": "#/components/schemas/IFormFile"
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "400": {
-            "description": "Bad Request",
-            "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/auctions/{id}/images/{imageId}": {
-      "delete": {
-        "tags": [
-          "Auction"
-        ],
-        "summary": "Removes an image from an auction.",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
+            "description": "The auction the image belongs to",
             "required": true,
             "schema": {
               "type": "string",
@@ -383,6 +87,7 @@
           {
             "name": "imageId",
             "in": "path",
+            "description": "The image to serve",
             "required": true,
             "schema": {
               "type": "string",
@@ -391,23 +96,13 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
+          "200": {
+            "description": "The image bytes"
           },
-          "400": {
-            "description": "Bad Request",
+          "404": {
+            "description": "The auction or image does not exist or is not visible",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -417,16 +112,17 @@
         }
       }
     },
-    "/api/auctions/{id}/close": {
-      "post": {
+    "/api/auctions/{id}": {
+      "get": {
         "tags": [
           "Auction"
         ],
-        "summary": "Closes an auction permanently.",
+        "summary": "Returns a single auction by id.",
         "parameters": [
           {
             "name": "id",
             "in": "path",
+            "description": "The auction to return",
             "required": true,
             "schema": {
               "type": "string",
@@ -435,23 +131,20 @@
           }
         ],
         "responses": {
-          "204": {
-            "description": "No Content"
-          },
-          "400": {
-            "description": "Bad Request",
+          "200": {
+            "description": "The auction",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
+                  "$ref": "#/components/schemas/AuctionSummary"
                 }
-              },
-              "text/json": {
+              }
+            }
+          },
+          "404": {
+            "description": "The auction does not exist or is not published",
+            "content": {
+              "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -459,18 +152,17 @@
             }
           }
         }
-      }
-    },
-    "/api/auctions/{id}/cancel": {
-      "post": {
+      },
+      "patch": {
         "tags": [
           "Auction"
         ],
-        "summary": "Cancels an open auction. The auction is closed permanently without a winner.",
+        "summary": "Updates the mutable fields of an auction. Closed auctions cannot be updated. The closure time is updated via a dedicated extension endpoint below.",
         "parameters": [
           {
             "name": "id",
             "in": "path",
+            "description": "The auction to update",
             "required": true,
             "schema": {
               "type": "string",
@@ -478,24 +170,24 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateAuctionRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "204": {
-            "description": "No Content"
+            "description": "The auction was updated"
           },
           "400": {
-            "description": "Bad Request",
+            "description": "The auction does not exist or is closed",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -515,6 +207,7 @@
           {
             "name": "id",
             "in": "path",
+            "description": "The auction to bid on",
             "required": true,
             "schema": {
               "type": "string",
@@ -528,35 +221,15 @@
               "schema": {
                 "$ref": "#/components/schemas/BidRequest"
               }
-            },
-            "text/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BidRequest"
-              }
-            },
-            "application/*+json": {
-              "schema": {
-                "$ref": "#/components/schemas/BidRequest"
-              }
             }
           },
           "required": true
         },
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The resulting bid state",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/BidResult"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BidResult"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BidResult"
                 }
@@ -564,19 +237,9 @@
             }
           },
           "400": {
-            "description": "Bad Request",
+            "description": "The bid violates an invariant",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -584,19 +247,9 @@
             }
           },
           "404": {
-            "description": "Not Found",
+            "description": "The auction does not exist or is not published",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -606,16 +259,177 @@
         }
       }
     },
-    "/api/auctions/{auctionId}/images/{imageId}": {
-      "get": {
+    "/api/auctions/{id}/cancel": {
+      "post": {
         "tags": [
           "Auction"
         ],
-        "summary": "Serves an auction image by id. The image must belong to the auction in\nthe URL; images of unpublished auctions are only visible to admins.",
+        "summary": "Cancels an open auction. The auction is closed permanently without a winner.",
         "parameters": [
           {
-            "name": "auctionId",
+            "name": "id",
             "in": "path",
+            "description": "The auction to cancel",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The auction was cancelled"
+          },
+          "400": {
+            "description": "The auction does not exist or is already closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auctions/{id}/close": {
+      "post": {
+        "tags": [
+          "Auction"
+        ],
+        "summary": "Closes an auction permanently.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The auction to close",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The auction was closed"
+          },
+          "400": {
+            "description": "The auction does not exist or is already closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auctions/{id}/extend-close": {
+      "post": {
+        "tags": [
+          "Auction"
+        ],
+        "summary": "Extends the closure time of an open auction. The new closure time must be later than the current one; the closure date can only be moved further out, never closer.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The auction to extend",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtendCloseRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The closure time was extended"
+          },
+          "400": {
+            "description": "The closure time cannot be extended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auctions/{id}/images": {
+      "post": {
+        "tags": [
+          "Auction"
+        ],
+        "summary": "Adds new images to an existing auction.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The auction to add the images to",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/ImagesForm"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The images were added"
+          },
+          "400": {
+            "description": "The auction does not exist or is closed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auctions/{id}/images/{imageId}": {
+      "delete": {
+        "tags": [
+          "Auction"
+        ],
+        "summary": "Removes an image from an auction.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The auction the image belongs to",
             "required": true,
             "schema": {
               "type": "string",
@@ -625,6 +439,7 @@
           {
             "name": "imageId",
             "in": "path",
+            "description": "The image to remove",
             "required": true,
             "schema": {
               "type": "string",
@@ -633,23 +448,13 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "OK"
+          "204": {
+            "description": "The image was removed"
           },
-          "404": {
-            "description": "Not Found",
+          "400": {
+            "description": "The image does not belong to the auction",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -664,7 +469,7 @@
         "tags": [
           "Live"
         ],
-        "summary": "Streams live events to the signed-in user as server-sent events:\ntargeted notifications (outbid, won, cancelled) and broadcast pings\ntelling clients that an auction changed and should be refetched.\nTransient by design — only events committed while the stream is open\nare delivered; clients reconnect automatically.",
+        "summary": "Streams live events to the signed-in user as server-sent events: targeted notifications (outbid, won, cancelled) and broadcast pings telling clients that an auction changed and should be refetched. Transient by design — only events committed while the stream is open are delivered; clients reconnect automatically.",
         "responses": {
           "200": {
             "description": "OK",
@@ -679,17 +484,7 @@
           "429": {
             "description": "Too Many Requests",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -709,6 +504,7 @@
           {
             "name": "id",
             "in": "path",
+            "description": "The profile picture to serve",
             "required": true,
             "schema": {
               "type": "string",
@@ -718,22 +514,12 @@
         ],
         "responses": {
           "200": {
-            "description": "OK"
+            "description": "The picture bytes"
           },
           "404": {
-            "description": "Not Found",
+            "description": "The picture does not exist",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProblemDetails"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProblemDetails"
                 }
@@ -751,19 +537,9 @@
         "summary": "Return information about the currently signed in user.",
         "responses": {
           "200": {
-            "description": "OK",
+            "description": "The currently signed in user",
             "content": {
-              "text/plain": {
-                "schema": {
-                  "$ref": "#/components/schemas/Me"
-                }
-              },
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Me"
-                }
-              },
-              "text/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Me"
                 }
@@ -777,6 +553,7 @@
   "components": {
     "schemas": {
       "AuctionSummary": {
+        "type": "object",
         "required": [
           "id",
           "title",
@@ -788,34 +565,24 @@
           "isPublished",
           "imageUrls"
         ],
-        "type": "object",
         "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "minimumPrice": {
-            "type": "number",
-            "format": "double"
-          },
           "closureTime": {
             "type": "string",
             "format": "date-time"
           },
-          "isClosed": {
-            "type": "boolean"
+          "currentBid": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           },
-          "isCancelled": {
-            "type": "boolean"
+          "description": {
+            "type": "string"
           },
-          "isPublished": {
-            "type": "boolean"
+          "id": {
+            "type": "string",
+            "format": "uuid"
           },
           "imageUrls": {
             "type": "array",
@@ -823,30 +590,39 @@
               "type": "string"
             }
           },
-          "currentBid": {
-            "type": [
-              "null",
-              "number"
-            ],
+          "isCancelled": {
+            "type": "boolean"
+          },
+          "isClosed": {
+            "type": "boolean"
+          },
+          "isHighestBidder": {
+            "type": "boolean"
+          },
+          "isPublished": {
+            "type": "boolean"
+          },
+          "minimumPrice": {
+            "type": "number",
             "format": "double"
           },
           "myHighest": {
             "type": [
-              "null",
-              "number"
+              "number",
+              "null"
             ],
             "format": "double"
           },
-          "isHighestBidder": {
-            "type": "boolean"
+          "title": {
+            "type": "string"
           }
         }
       },
       "BidRequest": {
+        "type": "object",
         "required": [
           "maximumAmount"
         ],
-        "type": "object",
         "properties": {
           "maximumAmount": {
             "type": "number",
@@ -855,30 +631,31 @@
         }
       },
       "BidResult": {
+        "type": "object",
         "required": [
           "currentBid",
           "myHighest",
           "isHighestBidder"
         ],
-        "type": "object",
         "properties": {
           "currentBid": {
             "type": "number",
             "format": "double"
           },
-          "myHighest": {
-            "type": [
-              "null",
-              "number"
-            ],
-            "format": "double"
-          },
           "isHighestBidder": {
             "type": "boolean"
+          },
+          "myHighest": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
           }
         }
       },
       "CreateAuctionRequest": {
+        "type": "object",
         "required": [
           "title",
           "description",
@@ -886,32 +663,31 @@
           "closureTime",
           "isPublished"
         ],
-        "type": "object",
         "properties": {
-          "title": {
-            "type": "string"
+          "closureTime": {
+            "type": "string",
+            "format": "date-time"
           },
           "description": {
             "type": "string"
+          },
+          "isPublished": {
+            "type": "boolean"
           },
           "minimumPrice": {
             "type": "number",
             "format": "double"
           },
-          "closureTime": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "isPublished": {
-            "type": "boolean"
+          "title": {
+            "type": "string"
           }
         }
       },
       "ExtendCloseRequest": {
+        "type": "object",
         "required": [
           "closureTime"
         ],
-        "type": "object",
         "properties": {
           "closureTime": {
             "type": "string",
@@ -923,7 +699,19 @@
         "type": "string",
         "format": "binary"
       },
+      "ImagesForm": {
+        "type": "object",
+        "properties": {
+          "Files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IFormFile"
+            }
+          }
+        }
+      },
       "LiveEvent": {
+        "type": "object",
         "required": [
           "kind",
           "type",
@@ -931,40 +719,41 @@
           "title",
           "price"
         ],
-        "type": "object",
         "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/LiveEventKind"
-          },
-          "type": {
-            "$ref": "#/components/schemas/LiveEventType"
-          },
           "auctionId": {
             "type": "string",
             "format": "uuid"
           },
-          "title": {
-            "type": [
-              "null",
-              "string"
-            ]
+          "kind": {
+            "$ref": "#/components/schemas/LiveEventKind"
           },
           "price": {
             "type": [
-              "null",
-              "number"
+              "number",
+              "null"
             ],
             "format": "double"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "$ref": "#/components/schemas/LiveEventType"
           }
         }
       },
       "LiveEventKind": {
+        "type": "string",
         "enum": [
           "Notification",
           "AuctionUpdated"
         ]
       },
       "LiveEventType": {
+        "type": "string",
         "enum": [
           "Outbid",
           "Won",
@@ -975,54 +764,55 @@
         ]
       },
       "Me": {
+        "type": "object",
+        "description": "An object describing the current user.",
         "required": [
           "userinfo"
         ],
-        "type": "object",
         "properties": {
-          "userinfo": {
-            "description": "The current user.",
-            "$ref": "#/components/schemas/UserInfo"
-          },
           "canStartAuctions": {
             "type": "boolean",
             "description": "A boolean detailing if the current user can start and manage auctions"
+          },
+          "userinfo": {
+            "$ref": "#/components/schemas/UserInfo",
+            "description": "The current user."
           }
-        },
-        "description": "An object describing the current user."
+        }
       },
       "ProblemDetails": {
         "type": "object",
+        "description": "The RFC 8459 problem-details shape the ASP.NET OpenAPI document carries on\nevery error response. It is part of the published client contract even\nthough this shell currently answers errors with a plain-text body; the\nspec keeps the contract the C# backend advertises.",
         "properties": {
-          "type": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "title": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "status": {
-            "type": [
-              "null",
-              "integer"
-            ],
-            "format": "int32"
-          },
           "detail": {
             "type": [
-              "null",
-              "string"
+              "string",
+              "null"
             ]
           },
           "instance": {
             "type": [
-              "null",
-              "string"
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -1030,40 +820,48 @@
       "UpdateAuctionRequest": {
         "type": "object",
         "properties": {
-          "title": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
           "description": {
             "type": [
-              "null",
-              "string"
+              "string",
+              "null"
+            ]
+          },
+          "isPublished": {
+            "type": [
+              "boolean",
+              "null"
             ]
           },
           "minimumPrice": {
             "type": [
-              "null",
-              "number"
+              "number",
+              "null"
             ],
             "format": "double"
           },
-          "isPublished": {
+          "title": {
             "type": [
-              "null",
-              "boolean"
+              "string",
+              "null"
             ]
           }
         }
       },
       "UserInfo": {
+        "type": "object",
+        "description": "An object describing a current user",
         "required": [
           "id",
           "name"
         ],
-        "type": "object",
         "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Email address"
+          },
           "id": {
             "type": "string",
             "description": "my user id"
@@ -1072,37 +870,15 @@
             "type": "string",
             "description": "display name"
           },
-          "email": {
-            "type": [
-              "null",
-              "string"
-            ],
-            "description": "Email address"
-          },
           "profilePictureUrl": {
             "type": [
-              "null",
-              "string"
+              "string",
+              "null"
             ],
             "description": "Profile picture url"
           }
-        },
-        "description": "An object describing a current user"
+        }
       }
     }
-  },
-  "tags": [
-    {
-      "name": "Auction"
-    },
-    {
-      "name": "Live"
-    },
-    {
-      "name": "ProfilePicture"
-    },
-    {
-      "name": "UserInfo"
-    }
-  ]
+  }
 }

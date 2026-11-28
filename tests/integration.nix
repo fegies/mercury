@@ -3,7 +3,7 @@
 #
 # The test spins up a single NixOS VM (`mercury`) that runs:
 #   - PostgreSQL (the "mercury" database)
-#   - the ASP.NET Core backend (port 5023)
+#   - the Rust webshell backend (port 5023)
 #   - the SvelteKit frontend (adapter-node, port 3000)
 #   - a mock OpenID Connect provider (port 9400)
 #   - an nginx reverse proxy (port 80) that routes / (frontend, incl. the
@@ -136,15 +136,15 @@ in
         after = ["postgresql.service" "oidc-provider-mock.service" "network.target"];
         requires = ["postgresql.service"];
         environment = {
-          ASPNETCORE_URLS = "http://127.0.0.1:5023";
+          MERCURY_BIND_URL = "http://127.0.0.1:5023";
           # The backend refuses plain-HTTP OIDC authorities outside the
-          # Development environment; the mock IdP here is http-only.
-          ASPNETCORE_ENVIRONMENT = "Development";
-          ConnectionStrings__DefaultConnection = "Host=127.0.0.1;Port=5432;Database=mercury;Username=mercury;Password=mercury";
-          OidcConfig__AuthorityUrl = "http://127.0.0.1:9400";
-          OidcConfig__ClientId = "mercury";
-          OidcConfig__ClientSecret = "mercury";
-          OidcConfig__ProviderType = "Generic";
+          # development environment; the mock IdP here is http-only.
+          MERCURY_ENVIRONMENT = "development";
+          MERCURY_DATABASE_URL = "postgres://mercury:mercury@127.0.0.1:5432/mercury";
+          MERCURY_OIDC_AUTHORITY_URL = "http://127.0.0.1:9400";
+          MERCURY_OIDC_CLIENT_ID = "mercury";
+          MERCURY_OIDC_CLIENT_SECRET = "mercury";
+          MERCURY_OIDC_PROVIDER_TYPE = "generic";
         };
         serviceConfig = {
           ExecStart = "${backend}/bin/webshell";

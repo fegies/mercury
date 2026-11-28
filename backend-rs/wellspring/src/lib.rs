@@ -148,9 +148,9 @@ pub trait Decision<TContext>: Sized {
 pub enum EvalError {
     ExpansionsExhausted,
     CommitAttemptsExhausted,
-    StoreError(Box<dyn Error>),
+    StoreError(Box<dyn Error + Send + Sync>),
 }
-impl<E: Error + 'static> From<E> for EvalError {
+impl<E: Error + Send + Sync + 'static> From<E> for EvalError {
     fn from(value: E) -> Self {
         Self::StoreError(Box::new(value))
     }
@@ -223,7 +223,7 @@ pub enum CommitResult {
 
 #[allow(async_fn_in_trait)]
 pub trait EventStore {
-    type Err: Error + 'static;
+    type Err: Error + Send + Sync + 'static;
 
     type CommitLease<'s>: CommitLease
     where
@@ -238,7 +238,7 @@ pub trait EventStore {
 
 #[allow(async_fn_in_trait)]
 pub trait CommitLease {
-    type Err: Error + 'static;
+    type Err: Error + Send + Sync + 'static;
 
     async fn commit_events(
         self,

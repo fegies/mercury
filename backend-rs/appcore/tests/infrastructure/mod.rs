@@ -80,6 +80,35 @@ impl InMemoryEventStore {
 		&self.events
 	}
 
+	pub fn auction_ids(&self, limit: i64) -> Vec<Uuid> {
+		let mut created: Vec<&StoredRow> = self
+			.events
+			.iter()
+			.filter(|row| row.event_type == appcore::AUCTION_CREATED)
+			.collect();
+		created.sort_by_key(|row| row.sequence_id);
+
+		let mut ids = Vec::new();
+		let mut seen = std::collections::HashSet::new();
+		for row in created {
+			let Ok(payload) = serde_json::from_str::<serde_json::Value>(&row.payload) else {
+				continue;
+			};
+			let Some(id) = payload
+				.get("auctionId")
+				.and_then(serde_json::Value::as_str)
+				.and_then(|id| Uuid::parse_str(id).ok())
+			else {
+				continue;
+			};
+			if seen.insert(id) {
+				ids.push(id);
+			}
+		}
+		ids.truncate(usize::try_from(limit).unwrap_or(0));
+		ids
+	}
+
 	fn max_sequence_id(&self) -> i64 {
 		self.events
 			.iter()

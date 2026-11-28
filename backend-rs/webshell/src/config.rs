@@ -1,4 +1,5 @@
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use appcore::config::AuctionConfig;
@@ -51,6 +52,8 @@ pub struct AppConfig {
     pub image_storage_base_path: String,
     pub auction_config: AuctionConfig,
     pub session_signing_key: Option<String>,
+    pub static_root: Option<PathBuf>,
+    pub frontend_url: Option<SocketAddr>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -66,6 +69,8 @@ pub struct RawConfig<'a> {
     pub oidc_client_secret: Option<&'a str>,
     pub oidc_provider_type: Option<&'a str>,
     pub session_signing_key: Option<&'a str>,
+    pub static_root: Option<&'a str>,
+    pub frontend_url: Option<&'a str>,
 }
 
 impl AppConfig {
@@ -86,6 +91,8 @@ impl AppConfig {
             oidc_client_secret: std::env::var("MERCURY_OIDC_CLIENT_SECRET").ok().as_deref(),
             oidc_provider_type: std::env::var("MERCURY_OIDC_PROVIDER_TYPE").ok().as_deref(),
             session_signing_key: std::env::var("MERCURY_SESSION_SIGNING_KEY").ok().as_deref(),
+            static_root: std::env::var("MERCURY_STATIC_ROOT").ok().as_deref(),
+            frontend_url: std::env::var("MERCURY_FRONTEND_URL").ok().as_deref(),
         })
     }
 
@@ -124,7 +131,11 @@ impl AppConfig {
             proxies.push(ip);
         }
 
-        let environment = match raw.environment.map(str::trim).filter(|value| !value.is_empty()) {
+        let environment = match raw
+            .environment
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
             None => {
                 return Err(
                     "MERCURY_ENVIRONMENT is required. Set it to 'development' or 'production'."
@@ -193,6 +204,29 @@ impl AppConfig {
             None => None,
         };
 
+        let static_root = match raw
+            .static_root
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => None,
+            Some(value) if Path::new(value).is_absolute() => Some(PathBuf::from(value)),
+            Some(value) => {
+                return Err(format!(
+                    "MERCURY_STATIC_ROOT must be an absolute filesystem path to the SvelteKit client build output, e.g. /srv/mercury/frontend/build/client, got '{value}'."
+                ));
+            }
+        };
+
+        let frontend_url = match raw
+            .frontend_url
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => None,
+            Some(value) => Some(parse_frontend_url(value)?),
+        };
+
         Ok(Self {
             bind_addr,
             database_url: database_url.to_string(),
@@ -207,6 +241,8 @@ impl AppConfig {
             image_storage_base_path,
             auction_config,
             session_signing_key,
+            static_root,
+            frontend_url,
         })
     }
 }
@@ -216,9 +252,7 @@ impl AppConfig {
 // DataProtection key size. Stays unlogged: AppConfig has no Debug derive.
 fn decode_signing_key(value: &str) -> Result<Option<String>, String> {
     if value.len() != 128 || !value.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(
-            "MERCURY_SESSION_SIGNING_KEY must be 128 hex characters (64 bytes).".into(),
-        );
+        return Err("MERCURY_SESSION_SIGNING_KEY must be 128 hex characters (64 bytes).".into());
     }
     Ok(Some(value.to_string()))
 }
@@ -271,6 +305,19 @@ fn parse_bind_addr(value: &str) -> Result<SocketAddr, String> {
     })
 }
 
+fn parse_frontend_url(value: &str) -> Result<SocketAddr, String> {
+    let Some(address) = strip_http_scheme(value) else {
+        return Err(format!(
+            "MERCURY_FRONTEND_URL must be an http:// URL, e.g. http://127.0.0.1:3000, got '{value}'."
+        ));
+    };
+    address.parse().map_err(|_| {
+        format!(
+            "MERCURY_FRONTEND_URL must be an http:// URL with an IP host and port, e.g. http://127.0.0.1:3000, got '{value}'."
+        )
+    })
+}
+
 fn strip_http_scheme(value: &str) -> Option<&str> {
     let bytes = value.as_bytes();
     if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"http://") {
@@ -310,8 +357,13 @@ mod tests {
         trusted_proxies: Option<&str>,
         environment: Option<&str>,
     ) -> AppConfig {
-        AppConfig::from_raw(&raw_with(bind_url, database_url, trusted_proxies, environment))
-            .expect("config should parse")
+        AppConfig::from_raw(&raw_with(
+            bind_url,
+            database_url,
+            trusted_proxies,
+            environment,
+        ))
+        .expect("config should parse")
     }
 
     const DB: &str = "postgres://mercury:secret@db:5432/mercury";
@@ -333,6 +385,8 @@ mod tests {
         assert_eq!(config.oidc.client_id, "client");
         assert_eq!(config.oidc.provider_type, ProviderType::Generic);
         assert_eq!(config.image_storage_base_path, "data/images");
+        assert_eq!(config.static_root, None);
+        assert_eq!(config.frontend_url, None);
     }
 
     #[test]
@@ -375,19 +429,27 @@ mod tests {
 
     #[test]
     fn rejects_bind_url_without_scheme() {
-        let error =
-            AppConfig::from_raw(&raw_with(Some("127.0.0.1:5023"), Some(DB), None, Some("production")))
-                .err()
-                .expect("config should fail");
+        let error = AppConfig::from_raw(&raw_with(
+            Some("127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        ))
+        .err()
+        .expect("config should fail");
         assert!(error.contains("MERCURY_BIND_URL"), "{error}");
     }
 
     #[test]
     fn rejects_bind_url_without_port() {
-        let error =
-            AppConfig::from_raw(&raw_with(Some("http://127.0.0.1"), Some(DB), None, Some("production")))
-                .err()
-                .expect("config should fail");
+        let error = AppConfig::from_raw(&raw_with(
+            Some("http://127.0.0.1"),
+            Some(DB),
+            None,
+            Some("production"),
+        ))
+        .err()
+        .expect("config should fail");
         assert!(error.contains("MERCURY_BIND_URL"), "{error}");
     }
 
@@ -455,9 +517,14 @@ mod tests {
 
     #[test]
     fn requires_environment() {
-        let error = AppConfig::from_raw(&raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, None))
-            .err()
-            .expect("config should fail");
+        let error = AppConfig::from_raw(&raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            None,
+        ))
+        .err()
+        .expect("config should fail");
         assert!(error.contains("MERCURY_ENVIRONMENT"), "{error}");
 
         let error = AppConfig::from_raw(&raw_with(
@@ -473,12 +540,22 @@ mod tests {
 
     #[test]
     fn requires_oidc_authority_url() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_authority_url = None;
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_AUTHORITY_URL"), "{error}");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_authority_url = Some("  ");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_AUTHORITY_URL"), "{error}");
@@ -486,12 +563,22 @@ mod tests {
 
     #[test]
     fn rejects_invalid_oidc_authority_url() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_authority_url = Some("not a url");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_AUTHORITY_URL"), "{error}");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_authority_url = Some("ftp://idp.example.com");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_AUTHORITY_URL"), "{error}");
@@ -499,12 +586,22 @@ mod tests {
 
     #[test]
     fn requires_a_stable_session_signing_key_in_production() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.session_signing_key = None;
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_SESSION_SIGNING_KEY"), "{error}");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.session_signing_key = Some("aabb");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_SESSION_SIGNING_KEY"), "{error}");
@@ -512,7 +609,12 @@ mod tests {
 
     #[test]
     fn session_signing_key_is_optional_in_development() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("development"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("development"),
+        );
         raw.session_signing_key = None;
         let config = AppConfig::from_raw(&raw).expect("config should parse");
         assert_eq!(config.session_signing_key, None);
@@ -520,7 +622,12 @@ mod tests {
 
     #[test]
     fn rejects_plain_http_authority_outside_development() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_authority_url = Some("http://idp.example.com");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(
@@ -531,7 +638,12 @@ mod tests {
 
     #[test]
     fn allows_plain_http_authority_in_development() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("development"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("development"),
+        );
         raw.oidc_authority_url = Some("http://idp.example.com");
         let config = AppConfig::from_raw(&raw).expect("config should parse");
         assert_eq!(config.oidc.authority_url, "http://idp.example.com");
@@ -539,12 +651,22 @@ mod tests {
 
     #[test]
     fn requires_oidc_client_id_and_secret() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_client_id = None;
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_CLIENT_ID"), "{error}");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_client_secret = Some(" ");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_CLIENT_SECRET"), "{error}");
@@ -552,12 +674,22 @@ mod tests {
 
     #[test]
     fn requires_oidc_provider_type() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_provider_type = None;
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_PROVIDER_TYPE"), "{error}");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.oidc_provider_type = Some("staging");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_OIDC_PROVIDER_TYPE"), "{error}");
@@ -570,7 +702,12 @@ mod tests {
             ("ENTRA", ProviderType::Entra),
             (" Generic ", ProviderType::Generic),
         ] {
-            let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+            let mut raw = raw_with(
+                Some("http://127.0.0.1:5023"),
+                Some(DB),
+                None,
+                Some("production"),
+            );
             raw.oidc_provider_type = Some(value);
             let config = AppConfig::from_raw(&raw).expect("config should parse");
             assert_eq!(config.oidc.provider_type, expected);
@@ -579,12 +716,22 @@ mod tests {
 
     #[test]
     fn parses_image_storage_base_path() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.image_storage_base_path = Some("/var/lib/mercury/images");
         let config = AppConfig::from_raw(&raw).expect("config should parse");
         assert_eq!(config.image_storage_base_path, "/var/lib/mercury/images");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.image_storage_base_path = Some("   ");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_IMAGE_STORAGE_BASE_PATH"), "{error}");
@@ -592,7 +739,12 @@ mod tests {
 
     #[test]
     fn defaults_the_auction_min_bid_increment() {
-        let config = parse_config(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let config = parse_config(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         assert_eq!(
             config.auction_config.min_bid_increment,
             appcore::config::AuctionConfig::default().min_bid_increment
@@ -601,28 +753,127 @@ mod tests {
 
     #[test]
     fn parses_the_auction_min_bid_increment() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.auction_min_bid_increment = Some(" 1.25 ");
         let config = AppConfig::from_raw(&raw).expect("config should parse");
-        assert_eq!(
-            config.auction_config.min_bid_increment.to_string(),
-            "1.25"
-        );
+        assert_eq!(config.auction_config.min_bid_increment.to_string(), "1.25");
 
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.auction_min_bid_increment = Some("   ");
         let config = AppConfig::from_raw(&raw).expect("config should parse");
-        assert_eq!(config.auction_config, appcore::config::AuctionConfig::default());
+        assert_eq!(
+            config.auction_config,
+            appcore::config::AuctionConfig::default()
+        );
     }
 
     #[test]
     fn rejects_an_invalid_auction_min_bid_increment() {
-        let mut raw = raw_with(Some("http://127.0.0.1:5023"), Some(DB), None, Some("production"));
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
         raw.auction_min_bid_increment = Some("not-a-decimal");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(
             error.contains("MERCURY_AUCTION_MIN_BID_INCREMENT") && error.contains("not-a-decimal"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn parses_the_static_root() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.static_root = Some(" /srv/mercury/frontend/build/client ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.static_root,
+            Some(PathBuf::from("/srv/mercury/frontend/build/client"))
+        );
+    }
+
+    #[test]
+    fn rejects_a_relative_static_root() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.static_root = Some("relative/build/client");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_STATIC_ROOT"), "{error}");
+    }
+
+    #[test]
+    fn parses_the_frontend_url() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.frontend_url = Some(" http://127.0.0.1:3000 ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.frontend_url,
+            Some("127.0.0.1:3000".parse::<SocketAddr>().unwrap())
+        );
+    }
+
+    #[test]
+    fn rejects_https_frontend_url() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.frontend_url = Some("https://127.0.0.1:3000");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_FRONTEND_URL"), "{error}");
+    }
+
+    #[test]
+    fn rejects_frontend_url_without_scheme() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.frontend_url = Some("127.0.0.1:3000");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_FRONTEND_URL"), "{error}");
+    }
+
+    #[test]
+    fn rejects_frontend_url_without_port() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.frontend_url = Some("http://127.0.0.1");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(error.contains("MERCURY_FRONTEND_URL"), "{error}");
     }
 }

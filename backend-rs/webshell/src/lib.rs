@@ -4,6 +4,7 @@ pub mod claims;
 pub mod config;
 pub mod error;
 pub mod forwarded;
+pub mod frontend;
 pub mod image_storage;
 pub mod oidc;
 pub mod provisioning;
@@ -16,19 +17,19 @@ pub mod userinfo;
 use std::sync::Arc;
 
 use axum::Extension;
+use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
-use axum::Router;
 use tower_sessions::cookie::Key;
 
 pub use config::{AppConfig, Environment, ProviderType};
 pub use error::WebshellError;
 pub use state::AppState;
 
-// Matches the 30 MiB ceiling the proxies ahead advertise (nginx
-// client_max_body_size 30m, SvelteKit BODY_SIZE_LIMIT=30M); Kestrel's
+// Matches the SvelteKit adapter-node BODY_SIZE_LIMIT=30M; Kestrel's
 // default ~28.6 MiB would reject uploads in the gap between them.
 const MAX_BODY_SIZE: usize = 30 * 1024 * 1024;
 
@@ -38,22 +39,45 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
-    Router::new()
-        .route("/api/healthz", get(healthz))
-        .route("/api/login", get(oidc::login))
-        .route("/api/signin-oidc", get(oidc::signin_oidc))
-        .route("/api/logout", post(oidc::logout))
-        .route("/api/userinfo/me", get(userinfo::me))
-        .nest("/api/auctions", auctions::router())
-        .route("/api/profilepictures/{id}", get(auctions::profile_picture))
-        .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
+    // Session parsing and rate limiting stay scoped to /api: page views and
+    // static assets must be neither session-parsed nor rate-limited. Nesting
+    // (instead of merging) keeps unmatched /api/* answered with the nested
+    // router's default 404 instead of falling through to the proxy.
+    let api = Router::new()
+        .route("/healthz", get(healthz))
+        .route("/login", get(oidc::login))
+        .route("/signin-oidc", get(oidc::signin_oidc))
+        .route("/logout", post(oidc::logout))
+        .route("/userinfo/me", get(userinfo::me))
+        .nest("/auctions", auctions::router())
+        .route("/profilepictures/{id}", get(auctions::profile_picture))
+        // Required: nesting only honors this router's fallback when it is
+        // set explicitly; otherwise unmatched /api/* would fall through to
+        // the proxy fallback instead of the webshell's 404.
+        .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(middleware::from_fn(
             session::restore_absolute_expiry_middleware,
         ))
         .layer(middleware::from_fn(rate_limit::rate_limit))
         .layer(Extension(Arc::new(rate_limit::RateLimiter::new())))
-        .layer(session::session_layer(key, state.config.environment))
-        .with_state(state)
+        .layer(session::session_layer(key, state.config.environment));
+
+    let mut app = Router::new().nest("/api", api);
+
+    if let Some(root) = &state.config.static_root {
+        app = app.nest_service("/_app/immutable", frontend::static_service(root));
+    }
+    if let Some(addr) = state.config.frontend_url {
+        app = app.fallback(frontend::proxy_fallback(addr));
+    }
+
+    let app = app
+        .layer(DefaultBodyLimit::max(MAX_BODY_SIZE))
+        .with_state(state);
+
+    // Outermost so every response — static, proxied, API, 404 — gets the
+    // baseline security headers, overwriting whatever handlers set.
+    app.layer(middleware::from_fn(frontend::security_headers))
 }
 
 async fn healthz() -> impl IntoResponse {
@@ -69,12 +93,14 @@ mod tests {
     use async_trait::async_trait;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use axum::middleware::Next;
     use openidconnect::{
         AuthUrl, ClientId, ClientSecret, IssuerUrl, JsonWebKeySet, RedirectUrl, TokenUrl,
         UserInfoUrl,
     };
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use time::{Duration, OffsetDateTime};
     use tokio::io::AsyncRead;
@@ -101,6 +127,8 @@ mod tests {
             image_storage_base_path: "data/images".to_string(),
             auction_config: AuctionConfig::default(),
             session_signing_key: None,
+            static_root: None,
+            frontend_url: None,
         }
     }
 
@@ -193,23 +221,44 @@ mod tests {
     }
 
     fn test_state() -> AppState {
-        test_state_with_storage(Arc::new(StubImageStorage::default()))
+        test_state_with_config(test_config())
     }
 
-    fn test_state_with_storage(image_storage: Arc<dyn crate::image_storage::ImageStorage>) -> AppState {
+    fn test_state_with_storage(
+        image_storage: Arc<dyn crate::image_storage::ImageStorage>,
+    ) -> AppState {
+        let mut state = test_state();
+        state.image_storage = image_storage;
+        state
+    }
+
+    fn test_state_with_config(config: AppConfig) -> AppState {
         AppState {
-            config: test_config(),
+            config,
             store: crate::store::StoreHandle::start(test_pool(), AuctionConfig::default()),
             oidc: test_oidc_client(),
             end_session: None,
             http: reqwest::Client::new(),
             provisioner: Arc::new(StubProvisioner),
-            image_storage,
+            image_storage: Arc::new(StubImageStorage::default()),
             auction_config: AuctionConfig::default(),
         }
     }
 
-    fn signed_session_cookie(key: &Key, data: serde_json::Map<String, serde_json::Value>) -> String {
+    fn with_static_root(mut config: AppConfig, root: &std::path::Path) -> AppConfig {
+        config.static_root = Some(root.to_path_buf());
+        config
+    }
+
+    fn with_frontend_url(mut config: AppConfig, addr: SocketAddr) -> AppConfig {
+        config.frontend_url = Some(addr);
+        config
+    }
+
+    fn signed_session_cookie(
+        key: &Key,
+        data: serde_json::Map<String, serde_json::Value>,
+    ) -> String {
         let expiry = OffsetDateTime::now_utc() + Duration::hours(12);
         let mut data = data;
         data.insert(
@@ -257,7 +306,10 @@ mod tests {
         path: &str,
         cookie: Option<&str>,
     ) -> axum::http::Response<Body> {
-        let mut request = Request::builder().method(method).uri(path).header(header::HOST, "127.0.0.1:5023");
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, "127.0.0.1:5023");
         if let Some(cookie) = cookie {
             request = request.header(header::COOKIE, cookie);
         }
@@ -303,7 +355,8 @@ mod tests {
 
     #[tokio::test]
     async fn healthz_returns_json_ok_anonymously() {
-        let response = get_response(test_state(), &Key::generate(), "GET", "/api/healthz", None).await;
+        let response =
+            get_response(test_state(), &Key::generate(), "GET", "/api/healthz", None).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -323,16 +376,29 @@ mod tests {
 
     #[tokio::test]
     async fn anonymous_me_is_challenged_to_the_authorize_url() {
-        let response = get_response(test_state(), &Key::generate(), "GET", "/api/userinfo/me", None).await;
+        let response = get_response(
+            test_state(),
+            &Key::generate(),
+            "GET",
+            "/api/userinfo/me",
+            None,
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::FOUND);
         let target = location(&response);
-        assert!(target.starts_with("https://idp.example.com/authorize?"), "{target}");
+        assert!(
+            target.starts_with("https://idp.example.com/authorize?"),
+            "{target}"
+        );
         assert!(target.contains("response_type=code"), "{target}");
         assert!(target.contains("scope=openid+profile+email"), "{target}");
         assert!(target.contains("state="), "{target}");
         assert!(target.contains("nonce="), "{target}");
         assert!(
-            target.contains(&format!("redirect_uri={}", "http%3A%2F%2F127.0.0.1%3A5023%2Fapi%2Fsignin-oidc")),
+            target.contains(&format!(
+                "redirect_uri={}",
+                "http%3A%2F%2F127.0.0.1%3A5023%2Fapi%2Fsignin-oidc"
+            )),
             "{target}"
         );
         let set_cookie = response
@@ -349,7 +415,8 @@ mod tests {
 
     #[tokio::test]
     async fn anonymous_login_is_challenged() {
-        let response = get_response(test_state(), &Key::generate(), "GET", "/api/login", None).await;
+        let response =
+            get_response(test_state(), &Key::generate(), "GET", "/api/login", None).await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert!(location(&response).contains("state="));
     }
@@ -359,7 +426,14 @@ mod tests {
         let user_id = Uuid::new_v4();
         let key = Key::generate();
         let cookie = signed_in_cookie(&key, user_id);
-        let response = get_response(test_state(), &key, "GET", "/api/login?return_to=%2Fsomewhere", Some(&cookie)).await;
+        let response = get_response(
+            test_state(),
+            &key,
+            "GET",
+            "/api/login?return_to=%2Fsomewhere",
+            Some(&cookie),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert_eq!(location(&response), "/somewhere");
     }
@@ -378,7 +452,9 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
         assert_eq!(body.as_ref(), b"return_to must be a local URL.");
     }
 
@@ -389,7 +465,9 @@ mod tests {
         let cookie = signed_in_cookie(&key, user_id);
         let response = get_response(test_state(), &key, "GET", "/api/login", Some(&cookie)).await;
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
         let claims: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
         assert_eq!(
             claims,
@@ -402,7 +480,8 @@ mod tests {
 
     #[tokio::test]
     async fn anonymous_logout_is_challenged() {
-        let response = get_response(test_state(), &Key::generate(), "POST", "/api/logout", None).await;
+        let response =
+            get_response(test_state(), &Key::generate(), "POST", "/api/logout", None).await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert!(location(&response).contains("state="));
     }
@@ -430,7 +509,14 @@ mod tests {
         let key = Key::generate();
         let cookie = signed_in_cookie(&key, user_id);
         let tampered = format!("{}tampered", cookie);
-        let response = get_response(test_state(), &key, "GET", "/api/userinfo/me", Some(&tampered)).await;
+        let response = get_response(
+            test_state(),
+            &key,
+            "GET",
+            "/api/userinfo/me",
+            Some(&tampered),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::FOUND);
         assert!(location(&response).contains("state="));
     }
@@ -442,7 +528,8 @@ mod tests {
         let user_id = Uuid::new_v4();
         let key = Key::generate();
         let cookie = signed_in_cookie(&key, user_id);
-        let response = get_response(test_state(), &key, "GET", "/api/userinfo/me", Some(&cookie)).await;
+        let response =
+            get_response(test_state(), &key, "GET", "/api/userinfo/me", Some(&cookie)).await;
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     }
 
@@ -531,7 +618,11 @@ mod tests {
             format!("/api/auctions/{id}/images/{IMAGE_ID}"),
         ] {
             let response = get_response(test_state(), &key, "GET", &path, Some(&cookie)).await;
-            assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR, "{path}");
+            assert_eq!(
+                response.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "{path}"
+            );
         }
 
         let response = post_body(
@@ -589,7 +680,9 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let text = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        let text = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
         assert_eq!(text.as_ref(), b"No files uploaded.");
     }
 
@@ -628,6 +721,469 @@ mod tests {
             .unwrap()
     }
 
+    fn assert_security_headers(response: &axum::http::Response<Body>) {
+        let headers = response.headers();
+        assert_eq!(
+            headers.get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            headers.get(header::REFERRER_POLICY).unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert_eq!(headers.get(header::X_FRAME_OPTIONS).unwrap(), "DENY");
+    }
+
+    // Mirrors the real layout: MERCURY_STATIC_ROOT is the SvelteKit client
+    // build output, which contains the _app/immutable directory the router
+    // mounts static_service at.
+    fn static_test_dir(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("webshell-tests-{}-{}", name, std::process::id()));
+        std::fs::create_dir_all(dir.join("_app/immutable/chunks"))
+            .expect("static dir should create");
+        dir
+    }
+
+    fn write_static_asset(dir: &std::path::Path, name: &str, contents: &[u8]) {
+        let path = dir.join("_app/immutable/chunks").join(name);
+        std::fs::write(path, contents).expect("static asset should write");
+    }
+
+    async fn spawn_echo_server() -> (SocketAddr, Arc<AtomicUsize>) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let count = middleware::from_fn(move |request: axum::extract::Request, next: Next| {
+            let counter = counter.clone();
+            async move {
+                counter.fetch_add(1, Ordering::SeqCst);
+                next.run(request).await
+            }
+        });
+        let app = Router::new()
+            .route(
+                "/echo",
+                get(echo_headers).post(|body: axum::body::Bytes| async move {
+                    String::from_utf8_lossy(&body).into_owned()
+                }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [("location", "/redirected")],
+                        "redirecting",
+                    )
+                }),
+            )
+            .route("/redirected", get(|| async { "redirected" }))
+            .route("/signedout", get(|| async { "signed-out" }))
+            .layer(count);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .await
+                .expect("echo server should serve");
+        });
+        (addr, requests)
+    }
+
+    async fn echo_headers(headers: axum::http::HeaderMap) -> axum::Json<serde_json::Value> {
+        let pick = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(|value| value.to_string())
+        };
+        axum::Json(serde_json::json!({
+            "connection": pick("connection"),
+            "cookie": pick("cookie"),
+            "x_custom": pick("x-custom"),
+            "x_drop_me": pick("x-drop-me"),
+            "x_forwarded_for": pick("x-forwarded-for"),
+            "x_forwarded_host": pick("x-forwarded-host"),
+            "x_forwarded_proto": pick("x-forwarded-proto"),
+        }))
+    }
+
+    #[tokio::test]
+    async fn immutable_assets_are_served_compressed_and_cacheable() {
+        let dir = static_test_dir("gzip");
+        write_static_asset(&dir, "test-abc123.js", b"console.log('hi');\n");
+        // gzip magic bytes suffice: ServeDir hands the file through verbatim
+        // under content-encoding without validating the payload.
+        write_static_asset(
+            &dir,
+            "test-abc123.js.gz",
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03gzipped",
+        );
+
+        let state = test_state_with_config(with_static_root(test_config(), &dir));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/_app/immutable/chunks/test-abc123.js")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("javascript")
+        );
+        assert_security_headers(&response);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(
+            body.as_ref(),
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03gzipped"
+        );
+    }
+
+    #[tokio::test]
+    async fn head_requests_negotiate_the_precompressed_gzip_variant() {
+        let dir = static_test_dir("head-gzip");
+        write_static_asset(&dir, "test-abc123.js", b"console.log('hi');\n");
+        write_static_asset(
+            &dir,
+            "test-abc123.js.gz",
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03gzipped",
+        );
+
+        let state = test_state_with_config(with_static_root(test_config(), &dir));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("HEAD")
+                    .uri("/_app/immutable/chunks/test-abc123.js")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header(header::ACCEPT_ENCODING, "gzip")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_ENCODING).unwrap(),
+            "gzip"
+        );
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .contains("javascript")
+        );
+        assert_security_headers(&response);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert!(
+            body.is_empty(),
+            "HEAD responses must not carry a body, got {} bytes",
+            body.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn uncompressed_clients_get_the_plain_asset() {
+        let dir = static_test_dir("plain");
+        write_static_asset(&dir, "test-abc123.js", b"console.log('hi');\n");
+        write_static_asset(
+            &dir,
+            "test-abc123.js.gz",
+            b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03gzipped",
+        );
+
+        let state = test_state_with_config(with_static_root(test_config(), &dir));
+        let response = get_response(
+            state,
+            &Key::generate(),
+            "GET",
+            "/_app/immutable/chunks/test-abc123.js",
+            None,
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "public, max-age=31536000, immutable"
+        );
+        assert_security_headers(&response);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"console.log('hi');\n");
+    }
+
+    #[tokio::test]
+    async fn missing_static_assets_are_404_without_cache_headers() {
+        let dir = static_test_dir("missing");
+        write_static_asset(&dir, "present.js", b"present\n");
+
+        let state = test_state_with_config(with_static_root(test_config(), &dir));
+        let response = get_response(
+            state,
+            &Key::generate(),
+            "GET",
+            "/_app/immutable/chunks/absent.js",
+            None,
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.headers().get(header::CACHE_CONTROL).is_none());
+        assert_security_headers(&response);
+    }
+
+    #[tokio::test]
+    async fn missing_static_assets_are_404_for_head_without_cache_headers() {
+        let dir = static_test_dir("missing-head");
+        write_static_asset(&dir, "present.js", b"present\n");
+
+        let state = test_state_with_config(with_static_root(test_config(), &dir));
+        let response = get_response(
+            state,
+            &Key::generate(),
+            "HEAD",
+            "/_app/immutable/chunks/absent.js",
+            None,
+        )
+        .await;
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(response.headers().get(header::CACHE_CONTROL).is_none());
+        assert_security_headers(&response);
+    }
+
+    #[tokio::test]
+    async fn api_responses_carry_the_baseline_security_headers() {
+        let response =
+            get_response(test_state(), &Key::generate(), "GET", "/api/healthz", None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(&response);
+    }
+
+    #[tokio::test]
+    async fn page_views_are_proxied_to_the_frontend() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let response = get_response(state, &Key::generate(), "GET", "/signedout", None).await;
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_security_headers(&response);
+        assert_eq!(
+            response.headers().get(header::CONTENT_LENGTH).unwrap(),
+            "10"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"signed-out");
+    }
+
+    #[tokio::test]
+    async fn proxied_requests_reach_the_frontend_with_forwarded_headers() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/echo")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header(header::COOKIE, "session=abc123")
+                    .header("x-custom", "hello")
+                    .header(header::CONNECTION, "x-drop-me")
+                    .header("x-drop-me", "goodbye")
+                    .header("x-forwarded-for", "203.0.113.7")
+                    // Must be overwritten with the request Host below.
+                    .header("x-forwarded-host", "evil.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let echoed: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        assert_eq!(echoed["x_forwarded_proto"], "http");
+        assert_eq!(echoed["x_forwarded_host"], "127.0.0.1:5023");
+        assert_eq!(echoed["x_forwarded_for"], "203.0.113.7");
+        assert_eq!(echoed["cookie"], "session=abc123");
+        assert_eq!(echoed["x_custom"], "hello");
+        assert_eq!(echoed["connection"], serde_json::Value::Null);
+        assert_eq!(echoed["x_drop_me"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn proxied_requests_pass_through_the_incoming_forwarded_proto() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/echo")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header("x-forwarded-proto", "https")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let echoed: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        assert_eq!(echoed["x_forwarded_proto"], "https");
+    }
+
+    #[tokio::test]
+    async fn proxied_post_bodies_stream_to_the_frontend() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/echo")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header(header::CONTENT_TYPE, "text/plain")
+                    .body(Body::from(b"post-body-123".to_vec()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"post-body-123");
+    }
+
+    #[tokio::test]
+    async fn upstream_redirects_are_passed_through_unfollowed() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let response = get_response(state, &Key::generate(), "GET", "/redirect", None).await;
+
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(location(&response), "/redirected");
+        assert_security_headers(&response);
+    }
+
+    #[tokio::test]
+    async fn unmatched_api_paths_stay_404_with_a_fallback_configured() {
+        let (addr, requests) = spawn_echo_server().await;
+        let state = test_state_with_config(with_frontend_url(test_config(), addr));
+        let key = Key::generate();
+
+        let response = get_response(state.clone(), &key, "GET", "/api/healthz", None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 64)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"\"ok\"");
+
+        let response = get_response(state, &key, "GET", "/api/nope", None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn unreachable_frontends_surface_as_bad_gateways() {
+        let dead = "127.0.0.1:1".parse::<SocketAddr>().unwrap();
+        let state = test_state_with_config(with_frontend_url(test_config(), dead));
+        let response = get_response(state, &Key::generate(), "GET", "/", None).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        assert_security_headers(&response);
+    }
+
+    #[tokio::test]
+    async fn proxied_and_static_paths_are_not_rate_limited() {
+        let (addr, _) = spawn_echo_server().await;
+        let dir = static_test_dir("budget");
+        write_static_asset(&dir, "present.js", b"present\n");
+        let mut config = with_frontend_url(test_config(), addr);
+        config.static_root = Some(dir);
+
+        let key = Key::generate();
+        let cookie = signed_in_cookie(&key, Uuid::new_v4());
+        let router = build_router_with_session_key(test_state_with_config(config), key.clone());
+
+        for count in 0..crate::rate_limit::PERMIT_LIMIT {
+            let response = router
+                .clone()
+                .oneshot(login_request(&cookie))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "request {count}");
+        }
+        let response = router
+            .clone()
+            .oneshot(login_request(&cookie))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        for path in ["/signedout", "/_app/immutable/chunks/present.js"] {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(path)
+                        .header(header::HOST, "127.0.0.1:5023")
+                        .header(header::COOKIE, &cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+        }
+    }
+
     #[tokio::test]
     async fn signed_in_requests_over_the_per_user_budget_get_429_while_anonymous_ones_pass() {
         let key = Key::generate();
@@ -635,11 +1191,19 @@ mod tests {
         let router = build_router_with_session_key(test_state(), key.clone());
 
         for count in 0..crate::rate_limit::PERMIT_LIMIT {
-            let response = router.clone().oneshot(login_request(&cookie)).await.unwrap();
+            let response = router
+                .clone()
+                .oneshot(login_request(&cookie))
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "request {count}");
         }
 
-        let response = router.clone().oneshot(login_request(&cookie)).await.unwrap();
+        let response = router
+            .clone()
+            .oneshot(login_request(&cookie))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
 
         // Anonymous requests take the NoLimiter partition: no cookie, no

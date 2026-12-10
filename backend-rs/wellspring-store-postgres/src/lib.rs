@@ -7,6 +7,7 @@ use std::{error::Error, fmt::Display, pin::pin};
 
 use erased_serde::Serialize;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio_postgres::{
     Client,
     binary_copy::BinaryCopyInWriter,
@@ -68,9 +69,58 @@ impl From<tokio_postgres::Error> for PostgresStoreErr {
     }
 }
 
+/// Set-identity fingerprint of the read snapshot. Accumulated from the rows
+/// as they stream out of the read statement inside `query_context`, so it
+/// always describes exactly the snapshot that seeded the aggregate.
+///
+/// The fingerprint is a SHA-256 over the sequence ids of the read rows as
+/// decimal strings joined by commas in read order (`ORDER BY sequence_id`),
+/// plus the row count. The commit re-check recomputes the digest server-side
+/// (`string_agg(sequence_id::text, ',' ORDER BY sequence_id)` over the live
+/// match set), so the two sides must consume identically encoded input.
+/// Anything that changes the match set between read and commit — new rows,
+/// but also rows flipping out of a `NotIn` condition when its inner set
+/// grows — produces a different fingerprint.
+///
+/// Digesting the outer match set alone is complete: a flip necessarily
+/// removes one of the read rows from the match set, while inner-set growth
+/// that flips nothing cannot change the context the decision was made from.
+///
+/// A plain XOR or sum over the ids would silently cancel against one another
+/// (e.g. `{1,2} -> {3}`), hence a digest over the joined id list together
+/// with the count.
+struct WatchDigest {
+    hasher: Sha256,
+    count: u64,
+}
+
+impl WatchDigest {
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            count: 0,
+        }
+    }
+
+    fn absorb(&mut self, sequence_id: i64) {
+        if self.count != 0 {
+            self.hasher.update(b",");
+        }
+        self.hasher.update(sequence_id.to_string().as_bytes());
+        self.count += 1;
+    }
+
+    /// Must match the SQL in `commit_events`: canonical decimal ids, joined
+    /// by single commas, no trailing separator.
+    fn matches(&self, live_digest: &[u8], live_count: u64) -> bool {
+        self.hasher.clone().finalize().as_slice() == live_digest && self.count == live_count
+    }
+}
+
 pub struct PostgresCommitLease<'s> {
     sequence_id: i64,
     condition: CompiledCondition<'s>,
+    watch: Option<WatchDigest>,
     client: &'s mut Client,
 }
 
@@ -107,11 +157,13 @@ where
         state: &mut impl wellspring::Aggregate,
     ) -> Result<Self::CommitLease<'s>, Self::Err> {
         let condition = query::build_query(selectors)?;
+        let mut watch = condition.contains_not_in.then(WatchDigest::new);
 
         if selectors.is_empty() {
             return Ok(PostgresCommitLease {
                 sequence_id: 0,
                 condition,
+                watch,
                 client: &mut self.client,
             });
         }
@@ -142,6 +194,9 @@ where
             let mut payload = serde_json::Deserializer::from_str(payload);
 
             max_seq_id = sequence_id;
+            if let Some(watch) = watch.as_mut() {
+                watch.absorb(sequence_id);
+            }
             state
                 .include_event(insertion_time, event_type, &mut payload)
                 .map_err(|e| PostgresStoreErr::SerializationError(Box::new(e)))?;
@@ -150,6 +205,7 @@ where
         Ok(PostgresCommitLease {
             sequence_id: max_seq_id,
             condition,
+            watch,
             client: &mut self.client,
         })
     }
@@ -176,29 +232,50 @@ impl<'a> CommitLease for PostgresCommitLease<'a> {
 
         transaction
             .execute_typed(
-                "SELECT COUNT(pg_advisory_xact_lock_shared(l)) FROM unnest($1) l + COUNT(pg_advisory_xact_lock(v)) FROM unnest($2)",
-                &[(&lock_keys.key_keys, Type::INT8_ARRAY), (&lock_keys.kv_keys, Type::INT8_ARRAY)],
+                "SELECT (SELECT COUNT(pg_advisory_xact_lock_shared(l)) FROM unnest($1) l)
+                    + (SELECT COUNT(pg_advisory_xact_lock(v)) FROM unnest($2) v)",
+                &[
+                    (&lock_keys.key_keys, Type::INT8_ARRAY),
+                    (&lock_keys.kv_keys, Type::INT8_ARRAY),
+                ],
             )
             .await?;
 
         let row = transaction
             .query_typed_raw(
                 &format!(
-                    "SELECT MAX(sequence_id) from app_events where ({})",
+                    // COALESCE keeps the row decodable when the condition does
+                    // not match anything: a NULL max must read as a zero head,
+                    // mirroring `query_context`'s initial boundary. The digest
+                    // input must consume exactly what `WatchDigest::absorb`
+                    // consumes; see the struct's docs for why the head check
+                    // alone does not detect snapshot changes.
+                    "SELECT COALESCE(MAX(sequence_id), 0),
+                            sha256(convert_to(COALESCE(string_agg(sequence_id::text, ',' ORDER BY sequence_id), ''), 'UTF8')),
+                            COUNT(*)
+                     FROM app_events WHERE ({})",
                     self.condition.query
                 ),
                 self.condition.parameters.iter().map(|p| p.as_sql()),
             )
             .await?;
         let mut row = pin!(row);
-        let max_seq_id = row
+        let row = row
             .as_mut()
             .next()
             .await
-            .ok_or_else(|| PostgresStoreErr::ResponseNotOneRow)??
-            .get::<_, i64>(0);
+            .ok_or_else(|| PostgresStoreErr::ResponseNotOneRow)??;
+        let max_seq_id: i64 = row.get(0);
+        let live_digest: Vec<u8> = row.get(1);
+        let live_count: u64 = row.get::<_, i64>(2).max(0) as u64;
 
-        if max_seq_id > self.sequence_id {
+        let stale = max_seq_id > self.sequence_id
+            || self
+                .watch
+                .as_ref()
+                .is_some_and(|watch| !watch.matches(&live_digest, live_count));
+
+        if stale {
             return Ok(wellspring::CommitResult::ConcurrencyConflict);
         }
 

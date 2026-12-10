@@ -16,3 +16,4 @@ time.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 xxhash-rust = { version = "0.8.19", features = ["xxh3"] }
+sha2 = "0.11"

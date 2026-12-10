@@ -2,16 +2,18 @@ use std::fmt::Write;
 
 use tokio_postgres::types::{Json, ToSql, Type};
 
-use crate::{
-    PostgresStoreErr, scalar_extraction::{LockKeysBuilder},
-};
+use crate::{PostgresStoreErr, scalar_extraction::LockKeysBuilder};
 
 pub struct CompiledCondition<'a> {
     pub query: String,
     pub parameters: Vec<Parameter<'a>>,
     pub lock_keys: LockKeysBuilder,
+    /// Set when any `NotIn` clause was compiled. The match set of such a
+    /// condition is not monotone (a row can flip out when the inner set
+    /// grows), so the commit re-check must verify set identity, not just
+    /// the head boundary.
+    pub contains_not_in: bool,
 }
-
 
 pub fn build_query<'a>(
     selectors: &'a [&'a dyn wellspring::EventSelector],
@@ -20,6 +22,7 @@ pub fn build_query<'a>(
         query: String::new(),
         parameters: Vec::new(),
         lock_keys: LockKeysBuilder::default(),
+        contains_not_in: false,
     };
     builder.build(selectors, 0)?;
 
@@ -88,12 +91,13 @@ impl<'a> CompiledCondition<'a> {
                             self.parameters.push(Parameter::json(value).into());
                         }
                         wellspring::DimensionQueryClause::NotIn { linking_dimension, subset } => {
+                            self.contains_not_in = true;
                             _ = write!(&mut self.query,
-                                "(payload -> ${}) not in (select (payload -> ${}) from app_events where (", 
+                                "(payload -> ${}) not in (select (payload -> ${}) from app_events where (",
                                 self.parameters.len() + 1, self.parameters.len() + 1); // this is intentional, we want to refer to the dimension parameter twice to establish the link
                             self.parameters.push(ParameterCore::Text(*linking_dimension).into());
                             // no need for lock keys for the dimension, we already have the inner query
-                            
+
                             smuggled_error = self.build(&[*subset], depth + 1);
                             self.query.push_str("))");
                             if smuggled_error.is_err() {
@@ -116,11 +120,9 @@ pub struct Parameter<'a> {
     core: ParameterCore<'a>,
 }
 
-impl <'a> From<ParameterCore<'a>> for Parameter<'a> {
+impl<'a> From<ParameterCore<'a>> for Parameter<'a> {
     fn from(value: ParameterCore<'a>) -> Self {
-        Self {
-            core: value
-        }
+        Self { core: value }
     }
 }
 
@@ -132,7 +134,9 @@ enum ParameterCore<'a> {
 
 impl<'a> Parameter<'a> {
     pub fn json(json: &'a dyn erased_serde::Serialize) -> Self {
-        Parameter { core: ParameterCore::Json(Json(JsonWrapper { inner: json })) }
+        Parameter {
+            core: ParameterCore::Json(Json(JsonWrapper { inner: json })),
+        }
     }
 
     pub fn as_sql(&'a self) -> (&'a dyn ToSql, Type) {

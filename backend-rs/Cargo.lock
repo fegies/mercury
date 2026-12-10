@@ -3286,6 +3286,7 @@ dependencies = [
  "erased-serde",
  "serde",
  "time",
+ "uuid",
 ]
 
 [[package]]

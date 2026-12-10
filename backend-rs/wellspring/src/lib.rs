@@ -1,6 +1,8 @@
+pub mod either;
+
 use std::{error::Error, fmt::Debug};
 
-use serde::Serialize;
+use serde::{Deserializer, Serialize};
 
 pub trait Event: Serialize {
     fn event_type(&self) -> &'static str;
@@ -16,96 +18,19 @@ impl<T: Event> ErasedEvent for T {
     }
 }
 
-/// Caller-chosen output wrapper for decisions committing more than one event type;
-/// serializes transparently so event payloads and dimensions stay flat.
-#[derive(Debug)]
-pub enum Either<A, B> {
-    A(A),
-    B(B),
-}
-
-impl<A, B> Event for Either<A, B>
-where
-    A: Event,
-    B: Event,
-{
-    fn event_type(&self) -> &'static str {
-        match self {
-            Self::A(event) => event.event_type(),
-            Self::B(event) => event.event_type(),
-        }
-    }
-}
-
-impl<A, B> serde::Serialize for Either<A, B>
-where
-    A: Event,
-    B: Event,
-{
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::A(event) => event.serialize(serializer),
-            Self::B(event) => event.serialize(serializer),
-        }
-    }
-}
-
-/// Caller-chosen output wrapper for decisions committing up to three event types;
-/// serializes transparently so event payloads and dimensions stay flat.
-#[derive(Debug)]
-pub enum Either3<A, B, C> {
-    A(A),
-    B(B),
-    C(C),
-}
-
-impl<A, B, C> Event for Either3<A, B, C>
-where
-    A: Event,
-    B: Event,
-    C: Event,
-{
-    fn event_type(&self) -> &'static str {
-        match self {
-            Self::A(event) => event.event_type(),
-            Self::B(event) => event.event_type(),
-            Self::C(event) => event.event_type(),
-        }
-    }
-}
-
-impl<A, B, C> serde::Serialize for Either3<A, B, C>
-where
-    A: Event,
-    B: Event,
-    C: Event,
-{
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        match self {
-            Self::A(event) => event.serialize(serializer),
-            Self::B(event) => event.serialize(serializer),
-            Self::C(event) => event.serialize(serializer),
-        }
-    }
-}
-
 pub trait Aggregate {
     fn seed() -> Self
     where
         Self: Sized;
 
-    fn include_event(
+    fn include_event<'de, D: Deserializer<'de>>(
         &mut self,
         insertion_time: time::OffsetDateTime,
         event_type: &str,
-        event_payload: &str,
-    ) -> Result<(), Box<dyn Error + 'static>>;
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: Error + 'static + Send + Sync;
 }
 
 pub enum DecisionResult<TResult, TNewEvent, TErr, TSelectors> {
@@ -114,9 +39,26 @@ pub enum DecisionResult<TResult, TNewEvent, TErr, TSelectors> {
     NeedMoreData { selectors: TSelectors },
 }
 
+pub enum DimensionQueryClause<'a> {
+    ExactSubsetMatch(&'a dyn erased_serde::Serialize),
+    NotIn {
+        linking_dimension: &'a str,
+        subset: &'a dyn EventSelector,
+    },
+    LessThan {
+        dimension: &'a str,
+        value: &'a dyn erased_serde::Serialize,
+    },
+}
+
 pub trait EventSelector {
-    fn event_types(&self) -> &[&str];
-    fn dimensions(&self) -> &dyn erased_serde::Serialize;
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = &'s DimensionQueryClause<'s>>,
+        ),
+    );
 }
 
 pub trait Decision<TContext>: Sized {
@@ -150,9 +92,28 @@ pub enum EvalError {
     CommitAttemptsExhausted,
     StoreError(Box<dyn Error + Send + Sync>),
 }
-impl<E: Error + Send + Sync + 'static> From<E> for EvalError {
-    fn from(value: E) -> Self {
-        Self::StoreError(Box::new(value))
+
+impl Error for EvalError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            EvalError::StoreError(e) => Some(e.as_ref()),
+            _ => None,
+        }
+    }
+}
+impl core::fmt::Display for EvalError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EvalError::ExpansionsExhausted => write!(
+                f,
+                "The maximum number of expansion attempts has been exhausted"
+            ),
+            EvalError::CommitAttemptsExhausted => write!(
+                f,
+                "the maximum number of commit attempts has been exhausted"
+            ),
+            EvalError::StoreError(error) => write!(f, "The store returned an error: {error}"),
+        }
     }
 }
 
@@ -175,14 +136,21 @@ where
 
     loop {
         let mut context = TAgg::seed();
-        let commit_lease = store.query_context(&selectors, &mut context).await?;
+        let commit_lease = store
+            .query_context(&selectors, &mut context)
+            .await
+            .map_err(store_err)?;
 
         match decision.decide(context, &owned_selectors) {
             DecisionResult::Accept { output, events } => {
                 let owned: Vec<TD::TNewEvent> = events.into_iter().collect();
                 let erased: Vec<&dyn ErasedEvent> =
                     owned.iter().map(|e| e as &dyn ErasedEvent).collect();
-                match commit_lease.commit_events(&erased).await? {
+                match commit_lease
+                    .commit_events(&erased)
+                    .await
+                    .map_err(store_err)?
+                {
                     CommitResult::Committed => {
                         return Ok(Ok(output));
                     }
@@ -213,6 +181,10 @@ where
             }
         }
     }
+
+    fn store_err(e: impl Error + Send + Sync + 'static) -> EvalError {
+        EvalError::StoreError(Box::new(e))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -232,7 +204,7 @@ pub trait EventStore {
     async fn query_context<'s>(
         &'s mut self,
         selectors: &'s [&'s dyn EventSelector],
-        state: &mut dyn Aggregate,
+        state: &mut impl Aggregate,
     ) -> Result<Self::CommitLease<'s>, Self::Err>;
 }
 

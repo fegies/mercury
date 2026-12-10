@@ -8,33 +8,59 @@ use xxhash_rust::xxh3::Xxh3Default;
 
 use crate::scalar_extraction::nop_serializer::NopSerializer;
 
-/// Advisory-lock key extraction, the Rust equivalent of `StableHash` in DbEventStore.
-///
-/// The hash scheme diverges from the C# implementation (XXH3 over UTF-8 instead of SHA1
-/// over UTF-16LE): advisory locks therefore never collide across writer implementations,
-/// so only one writer implementation may be live against a database at a time.
-pub fn extract_lock_keys<'a>(
-    events: impl IntoIterator<Item = &'a dyn erased_serde::Serialize>,
-) -> Vec<i64> {
-    let mut keys = Vec::new();
-    let mut hash = Xxh3Default::new();
-    for event in events {
-        event
-            .serialize(LockKeySerializer {
-                keys: &mut keys,
-                hash: &mut hash,
-            })
-            .expect("key extraction cannot fail");
-    }
-    keys.sort_unstable();
-    keys.dedup();
+pub struct LockKeysBuilder {
+    inner: LockKeys,
+}
 
-    keys
+impl Default for LockKeysBuilder {
+    fn default() -> Self {
+        Self {
+            inner: LockKeys {
+                kv_keys: Vec::new(),
+                key_keys: Vec::new(),
+                _private: (),
+            },
+        }
+    }
+}
+
+pub struct LockKeys {
+    pub kv_keys: Vec<i64>,
+    pub key_keys: Vec<i64>,
+    _private: (),
+}
+
+impl LockKeysBuilder {
+    pub fn finish(mut self) -> LockKeys {
+        self.inner.key_keys.sort_unstable();
+        self.inner.key_keys.dedup();
+        self.inner.kv_keys.sort_unstable();
+        self.inner.kv_keys.dedup();
+        self.inner
+    }
+
+    pub fn append_dimension(&mut self, object: &dyn erased_serde::Serialize) {
+        object
+            .serialize(LockKeySerializer {
+                hash: &mut Xxh3Default::new(),
+                keys: &mut self.inner,
+            })
+            .expect("extraction cannot fail");
+    }
+
+    pub fn push_conflicting_dimension(&mut self, key: &[u8]) {
+        let mut hash = Xxh3Default::default();
+        hash.update(key);
+
+        // intentionally push the dimension to the ones where normally the kvs live.
+        // this will make it conflict with the shared locks of the writers
+        self.inner.kv_keys.push(hash.digest() as i64);
+    }
 }
 
 struct LockKeySerializer<'buf> {
     hash: &'buf mut Xxh3Default,
-    keys: &'buf mut Vec<i64>,
+    keys: &'buf mut LockKeys,
 }
 
 #[derive(Debug)]
@@ -66,7 +92,7 @@ impl<'a> LockKeySerializer<'a> {
         Ok(DimDescender {
             output: self.keys,
             hash: self.hash,
-            entry_scalar: true,
+            entry_key_hash: None,
         })
     }
 }
@@ -80,7 +106,7 @@ impl<'buf> serde::Serializer for LockKeySerializer<'buf> {
     type SerializeTuple = NopSerializer;
     type SerializeTupleStruct = NopSerializer;
     type SerializeTupleVariant = NopSerializer;
-    type SerializeMap = DimDescender<'buf>;
+    type SerializeMap = NopSerializer;
     type SerializeStruct = DimDescender<'buf>;
     type SerializeStructVariant = DimDescender<'buf>;
 
@@ -219,7 +245,8 @@ impl<'buf> serde::Serializer for LockKeySerializer<'buf> {
     }
 
     fn serialize_map(self, len: Option<usize>) -> Result<Self::SerializeMap, Self::Error> {
-        self.descender()
+        // self.descender()
+        Ok(NopSerializer)
     }
 
     fn serialize_struct(
@@ -242,26 +269,37 @@ impl<'buf> serde::Serializer for LockKeySerializer<'buf> {
 }
 
 struct DimDescender<'a> {
-    output: &'a mut Vec<i64>,
+    output: &'a mut LockKeys,
     hash: &'a mut Xxh3Default,
-    entry_scalar: bool,
+    entry_key_hash: Option<u64>,
 }
 
 impl<'a> DimDescender<'a> {
+    /// HMAC-style construction do deal with keys of differing lengths
+    /// Not crypographically secure, but so is our hash
     fn scalar_field<T>(&mut self, key: &[u8], value: &T) -> Result<(), ExtractorErr>
     where
         T: ?Sized + Serialize,
     {
         self.hash.reset();
         self.hash.update(key);
-        self.hash.update(&[0x1f]); // ascii field separator.
-        match value.serialize(ScalarHasher {
+        let key = self.hash.digest();
+        self.output.key_keys.push(key as i64);
+        let key = key.to_le_bytes();
+
+        self.hash.reset();
+        self.hash.update(&key);
+        value.serialize(ScalarHasher {
             hash: &mut *self.hash,
-        }) {
-            Ok(()) => self.output.push(self.hash.digest() as i64),
-            Err(ExtractorErr::NotScalar) => {}
-            Err(error) => return Err(error),
-        }
+        })?;
+
+        let inner_hash = self.hash.digest();
+
+        self.hash.reset();
+        self.hash.update(&key);
+        self.hash.update(&inner_hash.to_le_bytes());
+        self.output.kv_keys.push(self.hash.digest() as i64);
+
         Ok(())
     }
 }
@@ -314,12 +352,11 @@ impl SerializeMap for DimDescender<'_> {
             hash: &mut *self.hash,
         }) {
             Ok(()) => {
-                self.hash.update(&[0x1f]); // ascii field separator.
-                self.entry_scalar = true;
+                self.entry_key_hash = Some(self.hash.digest());
             }
             Err(ExtractorErr::NotScalar) => {
                 self.hash.reset();
-                self.entry_scalar = false;
+                self.entry_key_hash = None;
             }
             Err(error) => return Err(error),
         }
@@ -330,16 +367,24 @@ impl SerializeMap for DimDescender<'_> {
     where
         T: ?Sized + Serialize,
     {
-        if !self.entry_scalar {
+        let Some(key_hash) = self.entry_key_hash else {
             return Ok(());
-        }
-        match value.serialize(ScalarHasher {
-            hash: &mut *self.hash,
-        }) {
-            Ok(()) => self.output.push(self.hash.digest() as i64),
-            Err(ExtractorErr::NotScalar) => self.hash.reset(),
-            Err(error) => return Err(error),
-        }
+        };
+
+        self.hash.reset();
+        self.hash.update(&key_hash.to_le_bytes());
+        value.serialize(ScalarHasher {
+            hash: &mut self.hash,
+        })?;
+        let inner_hash = self.hash.digest();
+
+        self.hash.reset();
+        self.hash.update(&key_hash.to_le_bytes());
+        self.hash.update(&inner_hash.to_le_bytes());
+
+        self.output.kv_keys.push(self.hash.digest() as i64);
+        self.output.key_keys.push(key_hash as i64);
+
         Ok(())
     }
 
@@ -533,136 +578,5 @@ impl<'a> serde::ser::Serializer for ScalarHasher<'a> {
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         Err(ExtractorErr::NotScalar)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde::Serialize;
-
-    use super::extract_lock_keys;
-
-    #[derive(Serialize)]
-    struct TwoScalars {
-        auction_id: String,
-        amount: i64,
-    }
-
-    #[derive(Serialize)]
-    struct WithArray {
-        auction_id: String,
-        images: Vec<String>,
-    }
-
-    #[derive(Serialize)]
-    struct WithNested {
-        auction_id: String,
-        nested: Nested,
-    }
-
-    #[derive(Serialize)]
-    struct Nested {
-        value: i64,
-    }
-
-    #[derive(Serialize)]
-    struct WithOption {
-        user_id: String,
-        maybe: Option<i64>,
-    }
-
-    fn keys_for(event: &impl serde::Serialize) -> Vec<i64> {
-        extract_lock_keys([&event as &dyn erased_serde::Serialize])
-    }
-
-    #[test]
-    fn scalar_fields_yield_distinct_keys() {
-        let keys = keys_for(&TwoScalars {
-            auction_id: "a".into(),
-            amount: 5,
-        });
-        assert_eq!(keys.len(), 2);
-        assert_ne!(keys[0], keys[1]);
-    }
-
-    #[test]
-    fn extraction_is_deterministic() {
-        let first = keys_for(&TwoScalars {
-            auction_id: "a".into(),
-            amount: 5,
-        });
-        let second = keys_for(&TwoScalars {
-            auction_id: "a".into(),
-            amount: 5,
-        });
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn array_fields_yield_no_key() {
-        let keys = keys_for(&WithArray {
-            auction_id: "a".into(),
-            images: vec!["x".into(), "y".into()],
-        });
-        assert_eq!(keys.len(), 1);
-    }
-
-    #[test]
-    fn nested_structs_yield_no_key() {
-        let keys = keys_for(&WithNested {
-            auction_id: "a".into(),
-            nested: Nested { value: 1 },
-        });
-        assert_eq!(keys.len(), 1);
-    }
-
-    #[test]
-    fn some_yields_a_key_none_does_not() {
-        let with_some = keys_for(&WithOption {
-            user_id: "u".into(),
-            maybe: Some(1),
-        });
-        let with_none = keys_for(&WithOption {
-            user_id: "u".into(),
-            maybe: None,
-        });
-        assert_eq!(with_some.len(), 2);
-        assert_eq!(with_none.len(), 1);
-        assert_eq!(with_some[0], with_none[0]);
-    }
-
-    #[test]
-    fn map_entries_yield_one_key_each() {
-        let keys = extract_lock_keys([
-            &serde_json::json!({ "a": 1, "b": 2 }) as &dyn erased_serde::Serialize
-        ]);
-        assert_eq!(keys.len(), 2);
-    }
-
-    #[test]
-    fn empty_maps_yield_no_keys() {
-        let keys = extract_lock_keys([&serde_json::json!({}) as &dyn erased_serde::Serialize]);
-        assert!(keys.is_empty());
-    }
-
-    #[test]
-    fn identical_keys_dedup() {
-        let keys = extract_lock_keys([
-            &TwoScalars {
-                auction_id: "a".into(),
-                amount: 5,
-            } as &dyn erased_serde::Serialize,
-            &TwoScalars {
-                auction_id: "a".into(),
-                amount: 5,
-            } as &dyn erased_serde::Serialize,
-        ]);
-        assert_eq!(keys.len(), 2);
-    }
-
-    #[test]
-    fn empty_input_yields_no_keys() {
-        let keys = extract_lock_keys(Vec::<&dyn erased_serde::Serialize>::new());
-        assert!(keys.is_empty());
     }
 }

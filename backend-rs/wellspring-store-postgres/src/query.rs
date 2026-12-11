@@ -8,11 +8,6 @@ pub struct CompiledCondition<'a> {
     pub query: String,
     pub parameters: Vec<Parameter<'a>>,
     pub lock_keys: LockKeysBuilder,
-    /// Set when any `NotIn` clause was compiled. The match set of such a
-    /// condition is not monotone (a row can flip out when the inner set
-    /// grows), so the commit re-check must verify set identity, not just
-    /// the head boundary.
-    pub contains_not_in: bool,
 }
 
 pub fn build_query<'a>(
@@ -22,7 +17,6 @@ pub fn build_query<'a>(
         query: String::new(),
         parameters: Vec::new(),
         lock_keys: LockKeysBuilder::default(),
-        contains_not_in: false,
     };
     builder.build(selectors, 0)?;
 
@@ -104,7 +98,6 @@ impl<'a> CompiledCondition<'a> {
                                 .push(ParameterCore::Timestamp(boundary).into());
                         }
                         wellspring::DimensionQueryClause::NotIn { linking_dimension, subset } => {
-                            self.contains_not_in = true;
                             _ = write!(&mut self.query,
                                 "(payload -> ${}) not in (select (payload -> ${}) from app_events where (",
                                 self.parameters.len() + 1, self.parameters.len() + 1); // this is intentional, we want to refer to the dimension parameter twice to establish the link

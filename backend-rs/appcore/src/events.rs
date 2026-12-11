@@ -1,5 +1,5 @@
 use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use time::OffsetDateTime;
 use time::macros::date;
 use uuid::Uuid;
@@ -258,23 +258,45 @@ impl From<serde_json::Error> for DecodeError {
     }
 }
 
-pub fn decode(event_type: &str, payload: &str) -> Result<DecodedEvent, DecodeError> {
+/// Decodes for any serde deserializer, matching the store's
+/// `Aggregate::include_event` contract, which hands the replaying deserializer
+/// straight through. Decode failures surface as the deserializer's own error.
+pub fn decode_deserializer<'de, D: Deserializer<'de>>(
+    event_type: &str,
+    payload: D,
+) -> Result<DecodedEvent, D::Error> {
     Ok(match event_type {
-        AUCTION_CREATED => DecodedEvent::AuctionCreated(serde_json::from_str(payload)?),
-        AUCTION_UPDATED => DecodedEvent::AuctionUpdated(serde_json::from_str(payload)?),
+        AUCTION_CREATED => DecodedEvent::AuctionCreated(AuctionCreated::deserialize(payload)?),
+        AUCTION_UPDATED => DecodedEvent::AuctionUpdated(AuctionUpdated::deserialize(payload)?),
         AUCTION_CLOSE_EXTENDED => {
-            DecodedEvent::AuctionCloseExtended(serde_json::from_str(payload)?)
+            DecodedEvent::AuctionCloseExtended(AuctionCloseExtended::deserialize(payload)?)
         }
-        AUCTION_IMAGES_ADDED => DecodedEvent::AuctionImagesAdded(serde_json::from_str(payload)?),
+        AUCTION_IMAGES_ADDED => {
+            DecodedEvent::AuctionImagesAdded(AuctionImagesAdded::deserialize(payload)?)
+        }
         AUCTION_IMAGES_REMOVED => {
-            DecodedEvent::AuctionImagesRemoved(serde_json::from_str(payload)?)
+            DecodedEvent::AuctionImagesRemoved(AuctionImagesRemoved::deserialize(payload)?)
         }
-        AUCTION_CLOSED => DecodedEvent::AuctionClosed(serde_json::from_str(payload)?),
-        AUCTION_CANCELLED => DecodedEvent::AuctionCancelled(serde_json::from_str(payload)?),
-        BID_PLACED => DecodedEvent::BidPlaced(serde_json::from_str(payload)?),
-        USER_CREATED => DecodedEvent::UserCreated(serde_json::from_str(payload)?),
-        USER_UPDATED => DecodedEvent::UserUpdated(serde_json::from_str(payload)?),
-        USER_ROLE_CHANGED => DecodedEvent::UserRoleChanged(serde_json::from_str(payload)?),
-        _ => return Err(DecodeError::UnknownType(event_type.to_string())),
+        AUCTION_CLOSED => DecodedEvent::AuctionClosed(AuctionClosed::deserialize(payload)?),
+        AUCTION_CANCELLED => {
+            DecodedEvent::AuctionCancelled(AuctionCancelled::deserialize(payload)?)
+        }
+        BID_PLACED => DecodedEvent::BidPlaced(BidPlaced::deserialize(payload)?),
+        USER_CREATED => DecodedEvent::UserCreated(UserCreated::deserialize(payload)?),
+        USER_UPDATED => DecodedEvent::UserUpdated(UserUpdated::deserialize(payload)?),
+        USER_ROLE_CHANGED => DecodedEvent::UserRoleChanged(UserRoleChanged::deserialize(payload)?),
+        _ => {
+            return Err(serde::de::Error::custom(format!(
+                "Unknown event type: {event_type}"
+            )));
+        }
     })
+}
+
+/// Decodes a raw JSON payload string. The input must be consumed completely.
+pub fn decode(event_type: &str, payload: &str) -> Result<DecodedEvent, DecodeError> {
+    let mut deserializer = serde_json::Deserializer::from_str(payload);
+    let decoded = decode_deserializer(event_type, &mut deserializer)?;
+    deserializer.end()?;
+    Ok(decoded)
 }

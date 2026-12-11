@@ -1,5 +1,7 @@
 pub mod either;
 
+pub use either::{Either, Either3};
+
 use std::{error::Error, fmt::Debug};
 
 use serde::{Deserializer, Serialize};
@@ -49,15 +51,15 @@ pub enum DimensionQueryClause<'a> {
         dimension: &'a str,
         value: &'a dyn erased_serde::Serialize,
     },
+    /// Rows inserted before the given instant — the only handle on the
+    /// insertion-time column, which payload clauses cannot reach.
+    InsertedBefore(time::OffsetDateTime),
 }
 
 pub trait EventSelector {
     fn read<'s>(
         &'s self,
-        action: &mut dyn FnMut(
-            &'s [&'s str],
-            &mut dyn Iterator<Item = &'s DimensionQueryClause<'s>>,
-        ),
+        action: &mut dyn FnMut(&'s [&'s str], &mut dyn Iterator<Item = DimensionQueryClause<'s>>),
     );
 }
 

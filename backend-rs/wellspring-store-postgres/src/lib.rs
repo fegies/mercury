@@ -7,6 +7,7 @@ use std::{error::Error, fmt::Display, pin::pin};
 
 use erased_serde::Serialize;
 use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio_postgres::{
     Client,
     binary_copy::BinaryCopyInWriter,
@@ -68,9 +69,61 @@ impl From<tokio_postgres::Error> for PostgresStoreErr {
     }
 }
 
+/// Set-identity fingerprint of the read snapshot. Accumulated from the rows
+/// as they stream out of the read statement inside `query_context`, so it
+/// always describes exactly the snapshot that seeded the aggregate.
+///
+/// The fingerprint is a SHA-256 over every read row's sequence id as its
+/// 8-byte big-endian representation (`i64::to_be_bytes`), concatenated in
+/// read order (`ORDER BY sequence_id`). The running hash is cheap enough to
+/// always compute; for monotone predicates it is equivalent to the head
+/// check, and for `NotIn` it is what catches rows flipping out of the match
+/// set — something no head check can see.
+///
+/// The commit re-check recomputes the digest server-side over the live match
+/// set, mirroring the same byte layout: `int8send(sequence_id)` renders the
+/// identical wire encoding as a fixed 8-byte `bytea`, so no separator is
+/// needed and the digest is defined over the raw concatenation. Anything
+/// that changes the match set between read and commit — new rows, but also
+/// rows flipping out of a `NotIn` condition when its inner set grows —
+/// produces a different fingerprint.
+///
+/// Digesting the outer match set alone is complete: a flip necessarily
+/// removes one of the read rows from the match set, while inner-set growth
+/// that flips nothing cannot change the context the decision was made from.
+///
+/// A plain XOR or sum over the ids would silently cancel against one another
+/// (e.g. `{1,2} -> {3}`), hence a digest over the concatenated id list
+/// together with the count.
+struct WatchDigest {
+    hasher: Sha256,
+    count: u64,
+}
+
+impl WatchDigest {
+    fn new() -> Self {
+        Self {
+            hasher: Sha256::new(),
+            count: 0,
+        }
+    }
+
+    fn absorb(&mut self, sequence_id: i64) {
+        self.hasher.update(sequence_id.to_be_bytes());
+        self.count += 1;
+    }
+
+    /// Must match the SQL in `commit_events`: big-endian 8-byte ids,
+    /// concatenated in sequence order, no separator.
+    fn matches(&self, live_digest: &[u8], live_count: u64) -> bool {
+        self.hasher.clone().finalize().as_slice() == live_digest && self.count == live_count
+    }
+}
+
 pub struct PostgresCommitLease<'s> {
     sequence_id: i64,
     condition: CompiledCondition<'s>,
+    watch: WatchDigest,
     client: &'s mut Client,
 }
 
@@ -107,11 +160,13 @@ where
         state: &mut impl wellspring::Aggregate,
     ) -> Result<Self::CommitLease<'s>, Self::Err> {
         let condition = query::build_query(selectors)?;
+        let mut watch = WatchDigest::new();
 
         if selectors.is_empty() {
             return Ok(PostgresCommitLease {
                 sequence_id: 0,
                 condition,
+                watch,
                 client: &mut self.client,
             });
         }
@@ -142,6 +197,7 @@ where
             let mut payload = serde_json::Deserializer::from_str(payload);
 
             max_seq_id = sequence_id;
+            watch.absorb(sequence_id);
             state
                 .include_event(insertion_time, event_type, &mut payload)
                 .map_err(|e| PostgresStoreErr::SerializationError(Box::new(e)))?;
@@ -150,6 +206,7 @@ where
         Ok(PostgresCommitLease {
             sequence_id: max_seq_id,
             condition,
+            watch,
             client: &mut self.client,
         })
     }
@@ -176,29 +233,49 @@ impl<'a> CommitLease for PostgresCommitLease<'a> {
 
         transaction
             .execute_typed(
-                "SELECT COUNT(pg_advisory_xact_lock_shared(l)) FROM unnest($1) l + COUNT(pg_advisory_xact_lock(v)) FROM unnest($2)",
-                &[(&lock_keys.key_keys, Type::INT8_ARRAY), (&lock_keys.kv_keys, Type::INT8_ARRAY)],
+                "SELECT (SELECT COUNT(pg_advisory_xact_lock_shared(l)) FROM unnest($1) l)
+                    + (SELECT COUNT(pg_advisory_xact_lock(v)) FROM unnest($2) v)",
+                &[
+                    (&lock_keys.key_keys, Type::INT8_ARRAY),
+                    (&lock_keys.kv_keys, Type::INT8_ARRAY),
+                ],
             )
             .await?;
 
         let row = transaction
             .query_typed_raw(
                 &format!(
-                    "SELECT MAX(sequence_id) from app_events where ({})",
+                    // COALESCE keeps the row decodable when the condition does
+                    // not match anything: a NULL max must read as a zero head
+                    // and an empty digest, mirroring `query_context`'s initial
+                    // state. The digest input must consume exactly what
+                    // `WatchDigest::absorb` consumes; see the struct's docs —
+                    // int8send renders the same 8-byte big-endian layout that
+                    // Rust's to_be_bytes produces, and string_agg concatenates
+                    // the bytea values directly (bytea overload, PostgreSQL 18
+                    // and up), so no encode/decode roundtrip is involved.
+                    "SELECT COALESCE(MAX(sequence_id), 0),
+                            sha256(COALESCE(
+                                string_agg(int8send(sequence_id), '' ORDER BY sequence_id),
+                                '\\x'::bytea)),
+                            COUNT(*)
+                     FROM app_events WHERE ({})",
                     self.condition.query
                 ),
                 self.condition.parameters.iter().map(|p| p.as_sql()),
             )
             .await?;
         let mut row = pin!(row);
-        let max_seq_id = row
+        let row = row
             .as_mut()
             .next()
             .await
-            .ok_or_else(|| PostgresStoreErr::ResponseNotOneRow)??
-            .get::<_, i64>(0);
+            .ok_or_else(|| PostgresStoreErr::ResponseNotOneRow)??;
+        let max_seq_id: i64 = row.get(0);
+        let live_digest: Vec<u8> = row.get(1);
+        let live_count: u64 = row.get::<_, i64>(2).max(0) as u64;
 
-        if max_seq_id > self.sequence_id {
+        if max_seq_id > self.sequence_id || !self.watch.matches(&live_digest, live_count) {
             return Ok(wellspring::CommitResult::ConcurrencyConflict);
         }
 

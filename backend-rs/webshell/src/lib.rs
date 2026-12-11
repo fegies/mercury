@@ -126,6 +126,7 @@ mod tests {
             },
             image_storage_base_path: "data/images".to_string(),
             auction_config: AuctionConfig::default(),
+            listing_recently_closed_days: 3,
             session_signing_key: None,
             static_root: None,
             frontend_url: None,

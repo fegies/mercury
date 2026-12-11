@@ -1,8 +1,10 @@
 use serde::Serialize;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::events::{
-    AUCTION_CLOSURE_EVENT_TYPES, AUCTION_EVENT_TYPES, USER_CREATED, USER_EVENT_TYPES,
+    AUCTION_CLOSED, AUCTION_CLOSURE_EVENT_TYPES, AUCTION_CREATED, AUCTION_EVENT_TYPES,
+    USER_CREATED, USER_EVENT_TYPES,
 };
 
 #[derive(Clone, Serialize)]
@@ -48,12 +50,17 @@ impl AuctionSelector {
 }
 
 impl wellspring::EventSelector for AuctionSelector {
-    fn event_types(&self) -> &[&str] {
-        self.event_types
-    }
-
-    fn dimensions(&self) -> &dyn erased_serde::Serialize {
-        &self.dimensions
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        let mut clauses = core::iter::once(wellspring::DimensionQueryClause::ExactSubsetMatch(
+            &self.dimensions,
+        ));
+        action(self.event_types, &mut clauses);
     }
 }
 
@@ -77,12 +84,17 @@ impl UserSelector {
 }
 
 impl wellspring::EventSelector for UserSelector {
-    fn event_types(&self) -> &[&str] {
-        self.event_types
-    }
-
-    fn dimensions(&self) -> &dyn erased_serde::Serialize {
-        &self.dimensions
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        let mut clauses = core::iter::once(wellspring::DimensionQueryClause::ExactSubsetMatch(
+            &self.dimensions,
+        ));
+        action(self.event_types, &mut clauses);
     }
 }
 
@@ -105,11 +117,78 @@ impl OidIdentitySelector {
 }
 
 impl wellspring::EventSelector for OidIdentitySelector {
-    fn event_types(&self) -> &[&str] {
-        self.event_types
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        let mut clauses = core::iter::once(wellspring::DimensionQueryClause::ExactSubsetMatch(
+            &self.dimensions,
+        ));
+        action(self.event_types, &mut clauses);
     }
+}
 
-    fn dimensions(&self) -> &dyn erased_serde::Serialize {
-        &self.dimensions
+/// The inner half of the listing scope: closures recorded before `boundary`
+/// ("closed long ago").
+#[derive(Clone, Copy, Debug)]
+pub struct ClosedBeforeSelector {
+    boundary: OffsetDateTime,
+}
+
+impl ClosedBeforeSelector {
+    pub fn new(boundary: OffsetDateTime) -> Self {
+        Self { boundary }
+    }
+}
+
+impl wellspring::EventSelector for ClosedBeforeSelector {
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        let mut clauses = core::iter::once(wellspring::DimensionQueryClause::InsertedBefore(
+            self.boundary,
+        ));
+        action(&[AUCTION_CLOSED], &mut clauses);
+    }
+}
+
+/// The auctions the listing still shows: every created auction whose id is not
+/// among the closures recorded before the boundary — i.e. all open auctions
+/// plus those closed within the "recently closed" window. The inner selector
+/// is a field because clause items may only borrow `'s`-lived data.
+#[derive(Clone, Copy, Debug)]
+pub struct ListingSelector {
+    closed_before: ClosedBeforeSelector,
+}
+
+impl ListingSelector {
+    pub fn new(closed_before: OffsetDateTime) -> Self {
+        Self {
+            closed_before: ClosedBeforeSelector::new(closed_before),
+        }
+    }
+}
+
+impl wellspring::EventSelector for ListingSelector {
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        let clause = wellspring::DimensionQueryClause::NotIn {
+            linking_dimension: "auctionId",
+            subset: &self.closed_before,
+        };
+        let mut clauses = core::iter::once(clause);
+        action(&[AUCTION_CREATED], &mut clauses);
     }
 }

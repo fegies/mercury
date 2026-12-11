@@ -1,4 +1,5 @@
 use appcore::evaluators::ProvisionUser;
+use appcore::state::UserState;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::request::Parts;
@@ -352,7 +353,7 @@ pub async fn signin_oidc(
 
     let outcome = state
         .store
-        .evaluate_event(ProvisionUser::new(input.clone()))
+        .evaluate_event::<ProvisionUser, UserState>(ProvisionUser::new(input.clone()))
         .await
         .map_err(|eval_error| {
             let message = format!("{eval_error:?}");

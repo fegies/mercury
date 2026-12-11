@@ -127,13 +127,17 @@ impl Aggregate for AuctionState {
         Self::empty()
     }
 
-    fn include_event(
+    fn include_event<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _insertion_time: OffsetDateTime,
         event_type: &str,
-        event_payload: &str,
-    ) -> Result<(), Box<dyn core::error::Error + 'static>> {
-        match events::decode(event_type, event_payload)? {
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
+        let event = events::decode_deserializer(event_type, event_payload)?;
+        match event {
             DecodedEvent::AuctionCreated(event) => self.incorporate_created(&event),
             DecodedEvent::AuctionUpdated(event) => self.incorporate_updated(&event),
             DecodedEvent::AuctionCloseExtended(event) => self.closure_time = event.new_closure_time,
@@ -162,6 +166,53 @@ impl Aggregate for AuctionState {
                 self.incorporate_bid(event.bidder_id, event.maximum_amount);
             }
             _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Aggregates the auction ids the listing still shows, in first-occurrence
+/// event order. Only `AuctionCreated` events arrive (the listing selector
+/// filters by creation events that are not in the closed-long-ago set), but
+/// malformed or unrelated replay events are ignored defensively.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingState {
+    ids: Vec<Uuid>,
+    seen: std::collections::HashSet<Uuid>,
+}
+
+impl ListingState {
+    pub fn empty() -> Self {
+        Self {
+            ids: Vec::new(),
+            seen: std::collections::HashSet::new(),
+        }
+    }
+
+    pub fn ids(&self) -> &[Uuid] {
+        &self.ids
+    }
+}
+
+impl Aggregate for ListingState {
+    fn seed() -> Self {
+        Self::empty()
+    }
+
+    fn include_event<'de, D: serde::Deserializer<'de>>(
+        &mut self,
+        _insertion_time: OffsetDateTime,
+        event_type: &str,
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
+        let event = events::decode_deserializer(event_type, event_payload)?;
+        if let DecodedEvent::AuctionCreated(event) = event {
+            if self.seen.insert(event.auction_id) {
+                self.ids.push(event.auction_id);
+            }
         }
         Ok(())
     }
@@ -197,13 +248,17 @@ impl Aggregate for UserState {
         Self::empty()
     }
 
-    fn include_event(
+    fn include_event<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _insertion_time: OffsetDateTime,
         event_type: &str,
-        event_payload: &str,
-    ) -> Result<(), Box<dyn core::error::Error + 'static>> {
-        match events::decode(event_type, event_payload)? {
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
+        let event = events::decode_deserializer(event_type, event_payload)?;
+        match event {
             DecodedEvent::UserCreated(event) => {
                 self.user_id = event.user_id;
                 self.oid_iss = event.oid_iss;

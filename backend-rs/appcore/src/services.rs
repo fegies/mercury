@@ -6,8 +6,8 @@ use wellspring::{Aggregate, EventSelector, EventStore};
 
 use crate::config::AuctionConfig;
 use crate::evaluators::bid_pricing;
-use crate::selectors::{AuctionSelector, OidIdentitySelector, UserSelector};
-use crate::state::{AuctionState, UserState};
+use crate::selectors::{AuctionSelector, ListingSelector, OidIdentitySelector, UserSelector};
+use crate::state::{AuctionState, ListingState, UserState};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuctionSummary {
@@ -41,6 +41,21 @@ impl<'a, S: EventStore> AuctionService<'a, S> {
         let mut state = AuctionState::seed();
         let _lease = self.store.query_context(&selectors, &mut state).await?;
         Ok(state)
+    }
+
+    /// The auction ids the listing still shows: every created auction whose id
+    /// is not among the closures recorded before `closed_before` — all open
+    /// auctions plus those closed within the "recently closed" window. Order
+    /// follows first occurrence in event order.
+    pub async fn listing_auction_ids(
+        &mut self,
+        closed_before: OffsetDateTime,
+    ) -> Result<Vec<Uuid>, S::Err> {
+        let selector = ListingSelector::new(closed_before);
+        let selectors: [&dyn EventSelector; 1] = [&selector];
+        let mut state = ListingState::seed();
+        let _lease = self.store.query_context(&selectors, &mut state).await?;
+        Ok(state.ids().to_vec())
     }
 
     pub async fn get_auction_summary(

@@ -2,16 +2,13 @@ use std::fmt::Write;
 
 use tokio_postgres::types::{Json, ToSql, Type};
 
-use crate::{
-    PostgresStoreErr, scalar_extraction::{LockKeysBuilder},
-};
+use crate::{PostgresStoreErr, scalar_extraction::LockKeysBuilder};
 
 pub struct CompiledCondition<'a> {
     pub query: String,
     pub parameters: Vec<Parameter<'a>>,
     pub lock_keys: LockKeysBuilder,
 }
-
 
 pub fn build_query<'a>(
     selectors: &'a [&'a dyn wellspring::EventSelector],
@@ -73,7 +70,7 @@ impl<'a> CompiledCondition<'a> {
                     match dimension {
                         wellspring::DimensionQueryClause::ExactSubsetMatch(subset) => {
                             _ =  write!(&mut self.query, "payload @> ${}", self.parameters.len() + 1);
-                            self.lock_keys.append_dimension(*subset);
+                            self.lock_keys.append_dimension(subset);
                             self.parameters.push(Parameter::json(subset).into());
                         }
                         wellspring::DimensionQueryClause::LessThan { dimension, value } => {
@@ -87,14 +84,27 @@ impl<'a> CompiledCondition<'a> {
                             self.parameters.push(ParameterCore::Text(dimension).into());
                             self.parameters.push(Parameter::json(value).into());
                         }
+                        wellspring::DimensionQueryClause::InsertedBefore(boundary) => {
+                            // A time bound is not expressible as a payload field
+                            // hash, so it contributes no lock keys; a committing
+                            // decision relying on it rides on the head boundary
+                            // and the set digest instead.
+                            _ = write!(
+                                &mut self.query,
+                                "insertion_time < ${}",
+                                self.parameters.len() + 1
+                            );
+                            self.parameters
+                                .push(ParameterCore::Timestamp(boundary).into());
+                        }
                         wellspring::DimensionQueryClause::NotIn { linking_dimension, subset } => {
                             _ = write!(&mut self.query,
-                                "(payload -> ${}) not in (select (payload -> ${}) from app_events where (", 
+                                "(payload -> ${}) not in (select (payload -> ${}) from app_events where (",
                                 self.parameters.len() + 1, self.parameters.len() + 1); // this is intentional, we want to refer to the dimension parameter twice to establish the link
-                            self.parameters.push(ParameterCore::Text(*linking_dimension).into());
+                            self.parameters.push(ParameterCore::Text(linking_dimension).into());
                             // no need for lock keys for the dimension, we already have the inner query
-                            
-                            smuggled_error = self.build(&[*subset], depth + 1);
+
+                            smuggled_error = self.build(&[subset], depth + 1);
                             self.query.push_str("))");
                             if smuggled_error.is_err() {
                                 return;
@@ -116,23 +126,24 @@ pub struct Parameter<'a> {
     core: ParameterCore<'a>,
 }
 
-impl <'a> From<ParameterCore<'a>> for Parameter<'a> {
+impl<'a> From<ParameterCore<'a>> for Parameter<'a> {
     fn from(value: ParameterCore<'a>) -> Self {
-        Self {
-            core: value
-        }
+        Self { core: value }
     }
 }
 
 enum ParameterCore<'a> {
     Types(&'a [&'a str]),
     Text(&'a str),
+    Timestamp(time::OffsetDateTime),
     Json(Json<JsonWrapper<'a>>),
 }
 
 impl<'a> Parameter<'a> {
     pub fn json(json: &'a dyn erased_serde::Serialize) -> Self {
-        Parameter { core: ParameterCore::Json(Json(JsonWrapper { inner: json })) }
+        Parameter {
+            core: ParameterCore::Json(Json(JsonWrapper { inner: json })),
+        }
     }
 
     pub fn as_sql(&'a self) -> (&'a dyn ToSql, Type) {
@@ -140,6 +151,7 @@ impl<'a> Parameter<'a> {
             ParameterCore::Json(serialize) => (serialize, Type::JSONB),
             ParameterCore::Types(items) => (items, Type::TEXT_ARRAY),
             ParameterCore::Text(text) => (text, Type::TEXT),
+            ParameterCore::Timestamp(boundary) => (boundary, Type::TIMESTAMPTZ),
         }
     }
 }

@@ -624,17 +624,16 @@ pub enum ProvisionSelector {
 }
 
 impl wellspring::EventSelector for ProvisionSelector {
-    fn event_types(&self) -> &[&str] {
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
         match self {
-            Self::User(selector) => selector.event_types(),
-            Self::Oid(selector) => selector.event_types(),
-        }
-    }
-
-    fn dimensions(&self) -> &dyn erased_serde::Serialize {
-        match self {
-            Self::User(selector) => selector.dimensions(),
-            Self::Oid(selector) => selector.dimensions(),
+            Self::User(selector) => selector.read(action),
+            Self::Oid(selector) => selector.read(action),
         }
     }
 }

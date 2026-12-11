@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use appcore::evaluators::{
     AddImages, BidResult, CancelAuction, CloseAuction, CreateAuction, ExtendAuctionClose, PlaceBid,
     RemoveImages, UpdateAuction,
@@ -8,7 +6,6 @@ use appcore::events::{
     AuctionCancelled, AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionCreated,
     AuctionImageRef, AuctionImagesAdded, AuctionImagesRemoved, AuctionUpdated, BidPlaced,
 };
-use appcore::events::{DecodedEvent, decode};
 use appcore::services::AuctionSummary;
 use axum::extract::{Multipart, Path, State};
 use axum::http::header;
@@ -22,22 +19,21 @@ use time::OffsetDateTime;
 use tower_sessions::Session;
 use utoipa::ToSchema;
 use uuid::Uuid;
-use wellspring_store_postgres::StoredEvent;
 
 use crate::auth::{AdminUser, CurrentUser, is_admin, session_roles};
 use crate::error::{ProblemDetails, WebshellError};
 use crate::state::AppState;
-use crate::store::StoreHandle;
 
 pub const IMAGE_AREA: &str = "auctions";
 pub const PROFILE_PICTURE_AREA: &str = "users";
 pub const IMAGE_FORM_FIELD: &str = "Files";
 pub const CACHE_CONTROL: &str = "private, max-age=86400";
 
-// The C# controller lists every auction without a bound; the Rust store only
-// offers a paginated query, so the cap is a deliberate safety limit (the
-// reference deployment holds far fewer than this).
-const LIST_LIMIT: i64 = 500;
+// The C# controller lists every auction without a bound; the Rust listing
+// scope already stops at open + recently-closed auctions, so the cap survives
+// only as a defensive page bound (the reference deployment holds far fewer
+// than this).
+const LIST_LIMIT: usize = 500;
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -439,7 +435,7 @@ pub async fn list_auctions(
     session: Session,
 ) -> Result<Json<Vec<AuctionSummaryDto>>, WebshellError> {
     let admin = is_admin(&session_roles(&session).await);
-    let ids = auction_ids(&state.store).await?;
+    let ids = auction_ids(&state, OffsetDateTime::now_utc()).await?;
     let mut summaries = Vec::new();
     for id in ids {
         let Some(summary) = get_summary(&state, id, Some(current.0)).await? else {
@@ -584,24 +580,16 @@ async fn get_state(
     state.store.auction_state(auction_id).await
 }
 
-async fn auction_ids(store: &StoreHandle) -> Result<Vec<Uuid>, WebshellError> {
-    let events = store.read_events_of_type("AuctionCreated").await?;
-    Ok(auction_ids_from_events(&events))
-}
-
-fn auction_ids_from_events(events: &[StoredEvent]) -> Vec<Uuid> {
-    let mut ids = Vec::new();
-    let mut seen = HashSet::new();
-    for event in events.iter().take(LIST_LIMIT as usize) {
-        let Ok(DecodedEvent::AuctionCreated(created)) = decode(&event.event_type, &event.payload)
-        else {
-            continue;
-        };
-        if seen.insert(created.auction_id) {
-            ids.push(created.auction_id);
-        }
-    }
-    ids
+/// The listing scope is a `ListingSelector` compiled in the store: creations
+/// not in closures recorded before now minus the recently-closed window — all
+/// open auctions plus those closed within the window. The cap stays as a
+/// defensive page bound; the selector itself already bounds the scan.
+async fn auction_ids(state: &AppState, now: OffsetDateTime) -> Result<Vec<Uuid>, WebshellError> {
+    let closed_before =
+        now - time::Duration::days(i64::from(state.config.listing_recently_closed_days));
+    let mut ids = state.store.listing_auction_ids(closed_before).await?;
+    ids.truncate(LIST_LIMIT as usize);
+    Ok(ids)
 }
 
 async fn serve_blob(
@@ -749,72 +737,5 @@ mod tests {
 
         storage.delete(PROFILE_PICTURE_AREA, id).await;
         tokio::fs::remove_dir_all(&base).await.unwrap();
-    }
-
-    fn created_auction_event(auction_id: Uuid) -> StoredEvent {
-        StoredEvent {
-            sequence_id: 0,
-            insertion_time: OffsetDateTime::UNIX_EPOCH,
-            event_type: "AuctionCreated".to_string(),
-            payload: serde_json::to_string(&AuctionCreated {
-                auction_id,
-                title: "Lot".into(),
-                description: "Fine".into(),
-                minimum_price: Decimal::from_str("1.00").unwrap(),
-                closure_time: OffsetDateTime::UNIX_EPOCH,
-                is_published: Some(true),
-            })
-            .unwrap(),
-        }
-    }
-
-    #[test]
-    fn dedups_first_occurrence_in_scan_order() {
-        let a = Uuid::from_u128(1);
-        let b = Uuid::from_u128(2);
-        let events = vec![
-            created_auction_event(a),
-            created_auction_event(b),
-            created_auction_event(a),
-        ];
-        assert_eq!(auction_ids_from_events(&events), vec![a, b]);
-    }
-
-    #[test]
-    fn skips_malformed_and_unrelated_payloads() {
-        let a = Uuid::from_u128(3);
-        let mut malformed = created_auction_event(a);
-        malformed.payload = "not-json".into();
-        let unrelated = StoredEvent {
-            sequence_id: 1,
-            insertion_time: OffsetDateTime::UNIX_EPOCH,
-            event_type: "AuctionUpdated".to_string(),
-            payload: serde_json::to_string(&AuctionUpdated {
-                auction_id: a,
-                title: Some("Changed".into()),
-                description: None,
-                minimum_price: None,
-                is_published: Some(true),
-            })
-            .unwrap(),
-        };
-        let valid = created_auction_event(a);
-        assert_eq!(
-            auction_ids_from_events(&[malformed, unrelated, valid]),
-            vec![a]
-        );
-    }
-
-    #[test]
-    fn empty_input_yields_no_ids() {
-        assert!(auction_ids_from_events(&[]).is_empty());
-    }
-
-    #[test]
-    fn listing_is_bounded_at_list_limit() {
-        let events: Vec<StoredEvent> = (0..LIST_LIMIT + 10)
-            .map(|sequence_id| created_auction_event(Uuid::from_u128(sequence_id as u128)))
-            .collect();
-        assert_eq!(auction_ids_from_events(&events).len(), LIST_LIMIT as usize);
     }
 }

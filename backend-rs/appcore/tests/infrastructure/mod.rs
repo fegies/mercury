@@ -19,14 +19,22 @@ pub fn days_from_now(days: i64) -> OffsetDateTime {
 #[derive(Clone, Debug)]
 pub struct StoredRow {
     pub sequence_id: i64,
+    pub insertion_time: OffsetDateTime,
     pub event_type: String,
     pub payload: String,
 }
 
 impl StoredRow {
     pub fn new(event: &impl Event, sequence_id: i64) -> Self {
+        Self::at(event, sequence_id, test_now())
+    }
+
+    /// Same as `new`, with a custom record time — needed by the
+    /// `InsertedBefore`-style time clauses.
+    pub fn at(event: &impl Event, sequence_id: i64, insertion_time: OffsetDateTime) -> Self {
         Self {
             sequence_id,
+            insertion_time,
             event_type: event.event_type().to_string(),
             payload: serde_json::to_string(event).expect("event serialization cannot fail"),
         }
@@ -118,6 +126,71 @@ impl InMemoryEventStore {
             .max()
             .unwrap_or(0)
     }
+
+    /// The in-memory mirror of the Postgres query builder: the first selector
+    /// whose event types match and all of whose clauses hold wins.
+    fn matches_selector(&self, row: &StoredRow, selectors: &[&dyn EventSelector]) -> bool {
+        for selector in selectors {
+            let mut matched = false;
+            selector.read(&mut |types, clauses| {
+                if !types.is_empty() && !types.contains(&row.event_type.as_str()) {
+                    return;
+                }
+                let Ok(payload) = serde_json::from_str::<serde_json::Value>(&row.payload) else {
+                    return;
+                };
+                let mut all_match = true;
+                while let Some(clause) = clauses.next() {
+                    let holds = clause_holds(
+                        clause,
+                        &payload,
+                        row.insertion_time,
+                        &mut |subset, linking_dimension, payload| {
+                            self.not_in(subset, linking_dimension, payload)
+                        },
+                    );
+                    all_match &= holds;
+                }
+                matched |= all_match;
+            });
+            if matched {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn not_in(
+        &self,
+        subset: &dyn EventSelector,
+        linking_dimension: &str,
+        payload: &serde_json::Value,
+    ) -> bool {
+        // Mirrors the SQL `NOT IN` semantics: a missing linking dimension is
+        // SQL NULL, so the row never matches, and a member of the inner set
+        // without the linking dimension poisons the membership test entirely.
+        let Some(linking_value) = payload.get(linking_dimension) else {
+            return false;
+        };
+        let subset_selectors: [&dyn EventSelector; 1] = [subset];
+        let mut contains_value = false;
+        for other in &self.events {
+            if !self.matches_selector(other, &subset_selectors) {
+                continue;
+            }
+            let Ok(other_payload) = serde_json::from_str::<serde_json::Value>(&other.payload)
+            else {
+                return false;
+            };
+            let Some(member) = other_payload.get(linking_dimension) else {
+                return false;
+            };
+            if member == linking_value {
+                contains_value = true;
+            }
+        }
+        !contains_value
+    }
 }
 
 impl Default for InMemoryEventStore {
@@ -137,12 +210,12 @@ impl EventStore for InMemoryEventStore {
     async fn query_context<'s>(
         &'s mut self,
         selectors: &'s [&'s dyn EventSelector],
-        state: &mut dyn Aggregate,
+        state: &mut impl Aggregate,
     ) -> Result<Self::CommitLease<'s>, Self::Err> {
         let mut matching: Vec<StoredRow> = self
             .events
             .iter()
-            .filter(|row| matches(row, selectors))
+            .filter(|row| self.matches_selector(row, selectors))
             .cloned()
             .collect();
         matching.sort_by_key(|row| row.sequence_id);
@@ -150,8 +223,9 @@ impl EventStore for InMemoryEventStore {
         let head = matching.last().map(|row| row.sequence_id).unwrap_or(0);
 
         for row in &matching {
+            let mut deserializer = serde_json::Deserializer::from_str(&row.payload);
             state
-                .include_event(test_now(), &row.event_type, &row.payload)
+                .include_event(row.insertion_time, &row.event_type, &mut deserializer)
                 .map_err(|error| InMemoryStoreErr::new(error.to_string()))?;
         }
 
@@ -184,11 +258,9 @@ impl CommitLease for InMemoryLease<'_> {
         let injected = std::mem::take(&mut self.store.inject_once);
         self.store.events.extend(injected);
 
-        let conflicted = self
-            .store
-            .events
-            .iter()
-            .any(|row| row.sequence_id > self.head && matches(row, self.selectors));
+        let conflicted = self.store.events.iter().any(|row| {
+            row.sequence_id > self.head && self.store.matches_selector(row, self.selectors)
+        });
         if conflicted {
             return Ok(CommitResult::ConcurrencyConflict);
         }
@@ -196,6 +268,7 @@ impl CommitLease for InMemoryLease<'_> {
         for (sequence_id, event) in (self.store.max_sequence_id() + 1..).zip(events.iter()) {
             self.store.events.push(StoredRow {
                 sequence_id,
+                insertion_time: test_now(),
                 event_type: event.event_type().to_string(),
                 payload: payload_string(*event)?,
             });
@@ -224,7 +297,8 @@ fn payload_value(event: &dyn ErasedEvent) -> Result<serde_json::Value, InMemoryS
 pub fn fold_rows<TA: Aggregate>(rows: &[StoredRow]) -> Result<TA, Box<dyn core::error::Error>> {
     let mut state = TA::seed();
     for row in rows {
-        state.include_event(test_now(), &row.event_type, &row.payload)?;
+        let mut deserializer = serde_json::Deserializer::from_str(&row.payload);
+        state.include_event(row.insertion_time, &row.event_type, &mut deserializer)?;
     }
     Ok(state)
 }
@@ -253,42 +327,134 @@ fn validate(event_type: &str, payload: &serde_json::Value) -> Result<(), InMemor
     Ok(())
 }
 
+/// Row-local selector matching without table context, for direct assertions on
+/// selector logic. `NotIn` needs access to the event table and therefore does
+/// not match here; use `InMemoryEventStore::matches_selector` for that.
 pub fn matches(row: &StoredRow, selectors: &[&dyn EventSelector]) -> bool {
     for selector in selectors {
-        if !selector.event_types().contains(&row.event_type.as_str()) {
-            continue;
-        }
-
-        let dimensions = serde_json::to_value(selector.dimensions())
-            .ok()
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-
-        let Ok(payload) = serde_json::from_str::<serde_json::Value>(&row.payload) else {
-            continue;
-        };
-
-        let mut all_match = true;
-        for (property, value) in &dimensions {
-            let Some(constraint) = scalar_text(value) else {
-                all_match = false;
-                break;
-            };
-            let property_matches = payload
-                .get(property)
-                .and_then(scalar_text)
-                .is_some_and(|text| text == constraint);
-            if !property_matches {
-                all_match = false;
-                break;
+        let mut matched = false;
+        selector.read(&mut |types, clauses| {
+            if !types.is_empty() && !types.contains(&row.event_type.as_str()) {
+                return;
             }
-        }
-
-        if all_match {
+            let Ok(payload) = serde_json::from_str::<serde_json::Value>(&row.payload) else {
+                return;
+            };
+            let mut all_match = true;
+            while let Some(clause) = clauses.next() {
+                all_match &=
+                    clause_holds(clause, &payload, row.insertion_time, &mut |_, _, _| false);
+            }
+            matched |= all_match;
+        });
+        if matched {
             return true;
         }
     }
     false
+}
+
+/// Evaluates one clause against a decoded payload. `not_in` receives the inner
+/// selector, the linking dimension, and the payload; implementations mirror
+/// the Postgres query builder's semantics per clause.
+fn clause_holds(
+    clause: wellspring::DimensionQueryClause<'_>,
+    payload: &serde_json::Value,
+    insertion_time: OffsetDateTime,
+    not_in: &mut dyn FnMut(&dyn EventSelector, &str, &serde_json::Value) -> bool,
+) -> bool {
+    match clause {
+        wellspring::DimensionQueryClause::ExactSubsetMatch(subset) => {
+            exact_subset_match(payload, subset)
+        }
+        wellspring::DimensionQueryClause::LessThan { dimension, value } => {
+            less_than(payload, dimension, value)
+        }
+        wellspring::DimensionQueryClause::InsertedBefore(boundary) => {
+            // Strict comparison, mirroring `insertion_time < $n`.
+            insertion_time < boundary
+        }
+        wellspring::DimensionQueryClause::NotIn {
+            linking_dimension,
+            subset,
+        } => not_in(subset, linking_dimension, payload),
+    }
+}
+
+fn exact_subset_match(payload: &serde_json::Value, subset: &dyn erased_serde::Serialize) -> bool {
+    let dimensions = serde_json::to_value(subset)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    dimensions.iter().all(|(property, constraint)| {
+        let Some(constraint) = scalar_text(constraint) else {
+            return false;
+        };
+        payload
+            .get(property)
+            .and_then(scalar_text)
+            .is_some_and(|text| text == constraint)
+    })
+}
+
+fn less_than(
+    payload: &serde_json::Value,
+    dimension: &str,
+    value: &dyn erased_serde::Serialize,
+) -> bool {
+    // Mirrors the SQL `(payload -> dim) < $value`: a missing key is SQL NULL
+    // and therefore can never match.
+    let Some(boundary) = serde_json::to_value(value).ok() else {
+        return false;
+    };
+    payload
+        .get(dimension)
+        .is_some_and(|present| jsonb_compare(present, &boundary) == core::cmp::Ordering::Less)
+}
+
+/// Ordering following the Postgres jsonb comparison rules: rank by JSON type
+/// (null, bool, number, string, array, object), then by value. This double is
+/// not exact for every exotic jsonb ordering corner; numeric and string bounds
+/// are covered faithfully.
+fn jsonb_compare(a: &serde_json::Value, b: &serde_json::Value) -> core::cmp::Ordering {
+    use core::cmp::Ordering;
+    use serde_json::Value;
+
+    fn rank(value: &Value) -> u8 {
+        match value {
+            Value::Null => 0,
+            Value::Bool(_) => 1,
+            Value::Number(_) => 2,
+            Value::String(_) => 3,
+            Value::Array(_) => 4,
+            Value::Object(_) => 5,
+        }
+    }
+
+    let by_rank = rank(a).cmp(&rank(b));
+    if by_rank != Ordering::Equal {
+        return by_rank;
+    }
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .and_then(|left| b.as_f64().map(|right| left.partial_cmp(&right)))
+            .flatten()
+            .unwrap_or(Ordering::Equal),
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        (Value::Array(a), Value::Array(b)) => {
+            for (left, right) in a.iter().zip(b.iter()) {
+                let outcome = jsonb_compare(left, right);
+                if outcome != Ordering::Equal {
+                    return outcome;
+                }
+            }
+            a.len().cmp(&b.len())
+        }
+        _ => Ordering::Equal,
+    }
 }
 
 fn scalar_text(value: &serde_json::Value) -> Option<String> {

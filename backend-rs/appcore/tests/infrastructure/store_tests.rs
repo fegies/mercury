@@ -4,7 +4,9 @@ use wellspring::{Aggregate, CommitLease, CommitResult, EventSelector, EventStore
 
 use appcore::{AUCTION_CREATED, AUCTION_EVENT_TYPES, AuctionSelector, AuctionState};
 
-use crate::infrastructure::{InMemoryEventStore, StoredRow, auction_created, user_created};
+use crate::infrastructure::{
+    InMemoryEventStore, StoredRow, auction_created, test_now, user_created,
+};
 
 #[tokio::test]
 async fn read_filters_by_types_and_constraints() {
@@ -192,17 +194,20 @@ fn auction_ids_skip_malformed_rows() {
     store.seed([
         StoredRow {
             sequence_id: 1,
+            insertion_time: test_now(),
             event_type: AUCTION_CREATED.to_string(),
             payload: "not json".to_string(),
         },
         StoredRow::new(&auction_created(auction_x), 2),
         StoredRow {
             sequence_id: 3,
+            insertion_time: test_now(),
             event_type: AUCTION_CREATED.to_string(),
             payload: serde_json::json!({ "auctionId": "not-a-uuid" }).to_string(),
         },
         StoredRow {
             sequence_id: 4,
+            insertion_time: test_now(),
             event_type: AUCTION_CREATED.to_string(),
             payload: serde_json::json!({ "title": "no id field" }).to_string(),
         },

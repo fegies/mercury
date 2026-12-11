@@ -44,12 +44,15 @@ impl wellspring::Aggregate for RowCount {
         Self(0)
     }
 
-    fn include_event(
+    fn include_event<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _insertion_time: time::OffsetDateTime,
         _event_type: &str,
-        _event_payload: &str,
-    ) -> Result<(), Box<dyn core::error::Error + 'static>> {
+        _event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
         self.0 += 1;
         Ok(())
     }

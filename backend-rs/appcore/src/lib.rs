@@ -13,5 +13,7 @@ pub use events::{
     BID_PLACED, BidPlaced, DecodeError, DecodedEvent, USER_CREATED, USER_EVENT_TYPES,
     USER_ROLE_CHANGED, USER_UPDATED, UserCreated, UserRoleChanged, UserUpdated,
 };
-pub use selectors::{AuctionSelector, OidIdentitySelector, UserSelector};
-pub use state::{AuctionState, UserState};
+pub use selectors::{
+    AuctionSelector, ClosedBeforeSelector, ListingSelector, OidIdentitySelector, UserSelector,
+};
+pub use state::{AuctionState, ListingState, UserState};

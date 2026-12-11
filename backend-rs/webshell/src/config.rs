@@ -6,6 +6,10 @@ use appcore::config::AuctionConfig;
 use openidconnect::url::Url;
 use rust_decimal::Decimal;
 
+/// How long an auction stays listed after its closing event records; see
+/// `MERCURY_LISTING_RECENTLY_CLOSED_DAYS`.
+const DEFAULT_LISTING_RECENTLY_CLOSED_DAYS: u32 = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Environment {
     Development,
@@ -51,6 +55,7 @@ pub struct AppConfig {
     pub oidc: OidcConfig,
     pub image_storage_base_path: String,
     pub auction_config: AuctionConfig,
+    pub listing_recently_closed_days: u32,
     pub session_signing_key: Option<String>,
     pub static_root: Option<PathBuf>,
     pub frontend_url: Option<SocketAddr>,
@@ -64,6 +69,7 @@ pub struct RawConfig<'a> {
     pub environment: Option<&'a str>,
     pub image_storage_base_path: Option<&'a str>,
     pub auction_min_bid_increment: Option<&'a str>,
+    pub listing_recently_closed_days: Option<&'a str>,
     pub oidc_authority_url: Option<&'a str>,
     pub oidc_client_id: Option<&'a str>,
     pub oidc_client_secret: Option<&'a str>,
@@ -84,6 +90,9 @@ impl AppConfig {
                 .ok()
                 .as_deref(),
             auction_min_bid_increment: std::env::var("MERCURY_AUCTION_MIN_BID_INCREMENT")
+                .ok()
+                .as_deref(),
+            listing_recently_closed_days: std::env::var("MERCURY_LISTING_RECENTLY_CLOSED_DAYS")
                 .ok()
                 .as_deref(),
             oidc_authority_url: std::env::var("MERCURY_OIDC_AUTHORITY_URL").ok().as_deref(),
@@ -189,6 +198,22 @@ impl AppConfig {
             },
         };
 
+        // Auctions leave the listing once their closing event is older than
+        // this many days; the listing query selects creations not in
+        // closures recorded before now minus this window.
+        let listing_recently_closed_days = match raw
+            .listing_recently_closed_days
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => DEFAULT_LISTING_RECENTLY_CLOSED_DAYS,
+            Some(value) => value.parse::<u32>().map_err(|_| {
+                format!(
+                    "MERCURY_LISTING_RECENTLY_CLOSED_DAYS must be a non-negative number of days, got '{value}'."
+                )
+            })?,
+        };
+
         let session_signing_key = match raw
             .session_signing_key
             .map(str::trim)
@@ -240,6 +265,7 @@ impl AppConfig {
             },
             image_storage_base_path,
             auction_config,
+            listing_recently_closed_days,
             session_signing_key,
             static_root,
             frontend_url,
@@ -789,6 +815,50 @@ mod tests {
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(
             error.contains("MERCURY_AUCTION_MIN_BID_INCREMENT") && error.contains("not-a-decimal"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn listing_recently_closed_days_defaults_to_the_constant() {
+        let raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.listing_recently_closed_days,
+            DEFAULT_LISTING_RECENTLY_CLOSED_DAYS
+        );
+    }
+
+    #[test]
+    fn parses_the_listing_recently_closed_days() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.listing_recently_closed_days = Some(" 7 ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(config.listing_recently_closed_days, 7);
+    }
+
+    #[test]
+    fn rejects_a_non_numeric_listing_recently_closed_days() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.listing_recently_closed_days = Some("soon");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(
+            error.contains("MERCURY_LISTING_RECENTLY_CLOSED_DAYS"),
             "{error}"
         );
     }

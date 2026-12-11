@@ -251,10 +251,12 @@ impl<'a> CommitLease for PostgresCommitLease<'a> {
                     // state. The digest input must consume exactly what
                     // `WatchDigest::absorb` consumes; see the struct's docs —
                     // int8send renders the same 8-byte big-endian layout that
-                    // Rust's to_be_bytes produces, so no separator is needed.
+                    // Rust's to_be_bytes produces, and string_agg concatenates
+                    // the bytea values directly (bytea overload, PostgreSQL 18
+                    // and up), so no encode/decode roundtrip is involved.
                     "SELECT COALESCE(MAX(sequence_id), 0),
                             sha256(COALESCE(
-                                decode(string_agg(encode(int8send(sequence_id), 'hex'), '' ORDER BY sequence_id), 'hex'),
+                                string_agg(int8send(sequence_id), '' ORDER BY sequence_id),
                                 '\\x'::bytea)),
                             COUNT(*)
                      FROM app_events WHERE ({})",

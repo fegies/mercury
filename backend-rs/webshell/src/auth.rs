@@ -1,4 +1,4 @@
-use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri};
 use axum::http::StatusCode;
 use axum::http::header::{self, HeaderName};
 use axum::http::request::Parts;
@@ -26,9 +26,13 @@ pub fn redirect_to(location: impl Into<String>) -> Response {
 
 // Mirrors the C# Url.IsLocalUrl check the /api/login handler applies to
 // return_to: a relative root path only, no protocol-relative or
-// backslash-prefixed forms that browsers treat as external.
+// backslash-prefixed forms that browsers treat as external, and no
+// control characters that could tamper with a header value.
 pub fn is_local_url(value: &str) -> bool {
-    value.starts_with('/') && !value.starts_with("//") && !value.contains('\\')
+    value.starts_with('/')
+        && !value.starts_with("//")
+        && !value.contains('\\')
+        && !value.contains(['\n', '\r'])
 }
 
 fn peer_ip(parts: &Parts) -> IpAddr {
@@ -59,16 +63,37 @@ pub fn forwarded_base_url(parts: &Parts, config: &AppConfig) -> String {
     format!("{}://{}", forwarded.scheme, forwarded.host)
 }
 
+/// Starts the OIDC challenge. `return_to` is the post-login target; `None`
+/// falls back to the request's own public path — the natural target for the
+/// extractor-triggered challenges, whose target the caller could not know.
+///
+/// The request's own path needs care: nested routers strip their prefixes
+/// from the URI this code sees (`/api` here, `/api` *and* `/auctions` for
+/// the double-nested auction routes). The stamped `return_to` must be the
+/// public path the browser asked for, or the post-login redirect lands on
+/// the frontend's 404. axum stores the original, prefix-stripped URI in
+/// the request extensions on every router dispatch (`OriginalUri`), so
+/// the fallback only fires for hand-built parts (direct handler tests).
 pub async fn challenge(
     session: &Session,
     parts: &Parts,
     state: &AppState,
+    return_to: Option<String>,
 ) -> Result<Response, WebshellError> {
-    let return_to = parts
-        .uri
-        .path_and_query()
-        .map(|path_and_query| path_and_query.as_str().to_owned())
-        .unwrap_or_else(|| parts.uri.path().to_owned());
+    let return_to = match return_to {
+        Some(return_to) => return_to,
+        None => {
+            let original = parts
+                .extensions
+                .get::<OriginalUri>()
+                .map(|original| &original.0)
+                .unwrap_or(&parts.uri);
+            original
+                .path_and_query()
+                .map(|path_and_query| path_and_query.as_str().to_owned())
+                .unwrap_or_else(|| original.path().to_owned())
+        }
+    };
 
     session::stamp_absolute_expiry(session).await?;
 
@@ -118,7 +143,7 @@ impl FromRequestParts<AppState> for CurrentUser {
         };
         match local_userid {
             Some(local_userid) => Ok(Self(local_userid)),
-            None => Err(match challenge(&session, parts, state).await {
+            None => Err(match challenge(&session, parts, state, None).await {
                 Ok(response) => response,
                 Err(error) => error.into_response(),
             }),

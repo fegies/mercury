@@ -431,6 +431,101 @@ mod tests {
         assert!(location(&response).contains("state="));
     }
 
+    // The challenge stamps return_to from the PUBLIC request path, not the
+    // nested router's prefix-stripped inner one: /api/auctions lives in the
+    // doubly nested /api + /auctions scope and its handler sees "/". A
+    // stamped inner path would redirect the freshly signed-in browser onto
+    // a frontend 404.
+    fn session_return_to(response: &axum::http::Response<Body>) -> serde_json::Value {
+        let set_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .expect("challenge should set the session cookie")
+            .to_str()
+            .expect("cookie should be ascii");
+        let prefix = format!("{}=", session::SESSION_COOKIE_NAME);
+        let value = set_cookie
+            .split(';')
+            .next()
+            .expect("cookie has no name=value part")
+            .strip_prefix(&prefix)
+            .expect("the session cookie name");
+        let (_, payload) = value
+            .split_once('=')
+            .expect("the signed cookie value splits at the signature boundary");
+        let record = tower_sessions_cookie_store::format::decode_record(payload)
+            .expect("the session cookie should decode");
+        record
+            .data
+            .get(session::RETURN_TO_KEY)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    #[tokio::test]
+    async fn challenges_carry_the_public_request_path() {
+        // The doubly nested auction route: the challenge must stamp the
+        // full public path.
+        let response =
+            get_response(test_state(), &Key::generate(), "GET", "/api/auctions", None).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            session_return_to(&response),
+            serde_json::json!("/api/auctions")
+        );
+
+        // The plain single-nested one (with its query string, which the
+        // return_to keeps).
+        let response = get_response(
+            test_state(),
+            &Key::generate(),
+            "GET",
+            "/api/userinfo/me?verbose=1",
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(
+            session_return_to(&response),
+            serde_json::json!("/api/userinfo/me?verbose=1")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_login_challenge_returns_the_callers_target() {
+        // The frontend's auth hook redirects anonymous pages to
+        // /api/login?return_to=...; the challenge must stamp that target,
+        // not /api/login itself — otherwise the signed-in browser lands
+        // right back on the login route.
+        let response = get_response(
+            test_state(),
+            &Key::generate(),
+            "GET",
+            "/api/login?return_to=%2Fauctions",
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(session_return_to(&response), serde_json::json!("/auctions"));
+    }
+
+    #[tokio::test]
+    async fn the_anonymous_login_rejects_a_foreign_return_to() {
+        let response = get_response(
+            test_state(),
+            &Key::generate(),
+            "GET",
+            "/api/login?return_to=https%3A%2F%2Fevil.example",
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(body.as_ref(), b"return_to must be a local URL.");
+    }
+
     #[tokio::test]
     async fn signed_in_login_redirects_to_a_local_return_to() {
         let user_id = Uuid::new_v4();

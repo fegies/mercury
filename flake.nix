@@ -126,18 +126,18 @@
       (system: let
         pkgs = nixpkgs.legacyPackages.${system};
       in {
-        # Temporarily disabled: the Rust webshell does not implement the
-        # /api/events/stream SSE endpoint yet (the port of
-        # backend/webshell/Controllers/LiveController.cs is pending), and the
-        # e2e journey asserts live notifications delivered over it. The
-        # definition is kept in tests/integration.nix — re-enable the
-        # attribute once live events are ported.
-        # integration = import ./tests/integration.nix {
-        #   inherit nixpkgs system;
-        #   backend = self.packages.${system}.server;
-        #   frontend = self.packages.${system}.frontend;
-        #   oidc-provider-mock = self.packages.${system}.oidc-provider-mock;
-        # };
+        # End-to-end integration test: a NixOS VM drives the full stack —
+        # PostgreSQL, the mock IdP, the Rust webshell backend, the SvelteKit
+        # frontend, nginx — with a real headless browser. It was disabled
+        # while /api/events/stream was pending (the journey asserts live
+        # notifications over it); both the SSE pipeline and the expiry worker
+        # it also exercises are ported now.
+        integration = import ./tests/integration.nix {
+          inherit nixpkgs system;
+          backend = self.packages.${system}.server;
+          frontend = self.packages.${system}.frontend;
+          oidc-provider-mock = self.packages.${system}.oidc-provider-mock;
+        };
 
         # Smoke test for the OCI container image (see docs/DEPLOYMENT.md).
         container = import ./tests/container.nix {

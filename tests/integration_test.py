@@ -80,7 +80,13 @@ def login(browser, who, context_kwargs=None, authorize_screenshot=None):
     if who == "admin":
         # The "Manage Auctions" link is only rendered for admins, so its
         # presence proves both login and the Admin role.
-        page.get_by_role("link", name="Manage Auctions").wait_for(timeout=45000)
+        try:
+            page.get_by_role("link", name="Manage Auctions").wait_for(timeout=45000)
+        except Exception:
+            print(f"ADMIN-LANDING-FAILURE url={page.url!r}")
+            print("ADMIN-LANDING-FAILURE title=", page.title())
+            print("ADMIN-LANDING-FAILURE content=", page.content())
+            raise
     else:
         page.get_by_role("heading", name="Auctions").wait_for(timeout=45000)
     return page
@@ -273,6 +279,51 @@ def main() -> int:
             expect(mobile.get_by_text("Second Auction was cancelled")).to_be_visible(timeout=10000)
             expect(mobile.get_by_text("Closed", exact=True).first).to_be_visible(timeout=10000)
             shot(mobile, "mobile-auction-cancelled")
+
+            # --- Auto-close: the expiry worker's process-level assertion ----
+            # This auction is never closed by anyone in the test: no admin
+            # close and no cancel. The only thing that can flip it to closed
+            # is the expiry worker observing the deadline pass, so the
+            # closed state below is the Expired close reason end to end (the
+            # summary wire contract carries no reason field; a close with no
+            # admin action is what Expired observably is). The summary DTO
+            # also derives its winner from that close, which the put-through
+            # asserts below.
+            # seconds of insurance: the window must cover create + goto +
+            # the bid round-trip before the clock even starts mattering.
+            short_close = datetime.now() + timedelta(seconds=30)
+            short_close_utc = short_close.astimezone(timezone.utc)
+            short_id = create_auction(admin, "Short Auction", short_close)
+            short_detail = f"{BASE}/auctions/{short_id}"
+
+            # A bid turns the expired close into a winner computation, the
+            # part of the expiry close the event-store tests cannot observe.
+            # The deadline must outlast the bid round trip.
+            bidder2.goto(short_detail, wait_until="domcontentloaded")
+            place_bid(bidder2, "75")
+            expect(bidder2.get_by_text("You are the highest bidder")).to_be_visible()
+
+            # Parked on the detail page, the closed state arrives over the
+            # live stream: the SSE Closed ping makes the browser refetch the
+            # summary (on a parked page nothing else can turn
+            # is_closed on) and the won toast is pushed to the winner
+            # directly. The timeout covers the remaining wall clock until
+            # the deadline plus the expiry worker's latency.
+            short_remaining = (short_close_utc - datetime.now(timezone.utc)).total_seconds()
+            short_timeout = int(max(short_remaining, 0) * 1000 + 20000)
+            expect(bidder2.get_by_text("Closed", exact=True).first).to_be_visible(
+                timeout=short_timeout
+            )
+            expect(bidder2.get_by_text("You won Short Auction")).to_be_visible(timeout=10000)
+            # The refetched summary reports closed, so the bid form is gone.
+            expect(bidder2.get_by_role("button", name="Place bid")).not_to_be_visible()
+            shot(bidder2, "short-auction-expired")
+
+            # First-class GET-endpoint check: a fresh load renders the closed
+            # summary server-side, not just the stream-updated parked page.
+            bidder2.goto(short_detail, wait_until="domcontentloaded")
+            expect(bidder2.get_by_text("Closed", exact=True).first).to_be_visible()
+            expect(bidder2.get_by_role("button", name="Place bid")).not_to_be_visible()
 
             # --- Mobile admin: auction creation and a photo -----------------
             # A second mobile-emulated context with the Admin role creates

@@ -414,7 +414,21 @@ pub async fn login(
         .flatten();
     let local_userid = match local_userid {
         Some(local_userid) => local_userid,
-        None => return challenge(&session, &parts, &state).await,
+        None => {
+            // The caller hands the post-login target in the query (the
+            // frontend's auth hook always does); the challenge must return
+            // to THAT, never to /api/login itself — a self-stamped target
+            // would bounce the freshly signed-in browser right back here.
+            // A foreign target is refused like the signed-in branch does.
+            if let Some(return_to) = &query.return_to
+                && !is_local_url(return_to)
+            {
+                return Err(WebshellError::BadRequest(Some(
+                    "return_to must be a local URL.".into(),
+                )));
+            }
+            return challenge(&session, &parts, &state, query.return_to).await;
+        }
     };
 
     if let Some(return_to) = query.return_to {
@@ -459,7 +473,9 @@ pub async fn logout(
         .flatten();
     match local_userid {
         Some(_) => {}
-        None => return challenge(&session, &parts, &state).await,
+        // An anonymous logout challenges with the request's own public
+        // path (no caller target exists to forward).
+        None => return challenge(&session, &parts, &state, None).await,
     }
 
     session

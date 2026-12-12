@@ -252,8 +252,9 @@ impl<'a> CommitLease for PostgresCommitLease<'a> {
                     // `WatchDigest::absorb` consumes; see the struct's docs —
                     // int8send renders the same 8-byte big-endian layout that
                     // Rust's to_be_bytes produces, and string_agg concatenates
-                    // the bytea values directly (bytea overload, PostgreSQL 18
-                    // and up), so no encode/decode roundtrip is involved.
+                    // the bytea values directly (bytea overload — the query runs
+                    // unmodified on PostgreSQL 16 and 17, so it presupposes no
+                    // 18+ feature), so no encode/decode roundtrip is involved.
                     "SELECT COALESCE(MAX(sequence_id), 0),
                             sha256(COALESCE(
                                 string_agg(int8send(sequence_id), '' ORDER BY sequence_id),

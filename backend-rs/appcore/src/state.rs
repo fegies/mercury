@@ -218,10 +218,13 @@ impl Aggregate for ListingState {
     }
 }
 
-/// The expiry reconcile's read model: one `AuctionState` per known auction,
+/// The expiry reconcile's read model: one `AuctionState` per open auction,
 /// folded from the closure event types the `AuctionLifecycleSelector` reads.
-/// Entries self-init on their first event; malformed or unrelated replay
-/// events are ignored defensively like `ListingState`.
+/// A closure event evicts its entry, so the map is bounded by the open set
+/// instead of scaling with every auction ever created; nothing committed can
+/// produce a closure-lane event past closure, so eviction is exact. Entries
+/// self-init on their first event; malformed or unrelated replay events are
+/// ignored defensively like `ListingState`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogState {
     auctions: HashMap<Uuid, AuctionState>,
@@ -234,12 +237,12 @@ impl CatalogState {
         }
     }
 
-    /// The auctions to re-arm: created (a non-nil id) and neither closed nor
-    /// cancelled.
+    /// The auctions to re-arm: created (a non-nil id), and still open — the
+    /// fold evicts closed and cancelled entries.
     pub fn open(&self) -> impl Iterator<Item = &AuctionState> {
         self.auctions
             .values()
-            .filter(|state| state.auction_id != Uuid::nil() && !state.is_closed)
+            .filter(|state| state.auction_id != Uuid::nil())
     }
 
     fn state_of(&mut self, auction_id: Uuid) -> &mut AuctionState {
@@ -270,16 +273,13 @@ impl Aggregate for CatalogState {
             DecodedEvent::AuctionCloseExtended(event) => {
                 self.state_of(event.auction_id).closure_time = event.new_closure_time;
             }
+            // Closure evicts: the open set is what reconcile must re-arm, and
+            // the fold's memory must not scale with the total auction count.
             DecodedEvent::AuctionClosed(event) => {
-                let state = self.state_of(event.auction_id);
-                state.is_closed = true;
-                state.winner_user_id = event.winner_user_id;
-                state.winning_price = event.winning_price;
+                self.auctions.remove(&event.auction_id);
             }
             DecodedEvent::AuctionCancelled(event) => {
-                let state = self.state_of(event.auction_id);
-                state.is_closed = true;
-                state.is_cancelled = true;
+                self.auctions.remove(&event.auction_id);
             }
             _ => {}
         }

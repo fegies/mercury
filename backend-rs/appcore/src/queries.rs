@@ -101,8 +101,8 @@ pub struct OpenAuction {
     pub closure_time: OffsetDateTime,
 }
 
-/// The auctions to auto-close: every created auction the closure fold marks
-/// neither closed nor cancelled.
+/// The auctions to auto-close: every created auction still in the open fold
+/// (close and cancel events evict their entry).
 pub async fn open_auctions<S: EventStore>(store: &mut S) -> Result<Vec<OpenAuction>, S::Err> {
     let selector = AuctionLifecycleSelector;
     let state = project::<S, CatalogState>(store, &selector).await?;

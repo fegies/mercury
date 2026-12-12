@@ -505,18 +505,17 @@ pub async fn place_bid(
     Path(id): Path<Uuid>,
     Json(request): Json<BidRequest>,
 ) -> Result<Json<BidResultDto>, WebshellError> {
+    let event = BidPlaced {
+        auction_id: id,
+        bidder_id: current.0,
+        maximum_amount: request.maximum_amount,
+        timestamp: OffsetDateTime::now_utc(),
+    };
     let result = state
         .store
-        .evaluate_auction(PlaceBid::new(
-            BidPlaced {
-                auction_id: id,
-                bidder_id: current.0,
-                maximum_amount: request.maximum_amount,
-                timestamp: OffsetDateTime::now_utc(),
-            },
-            state.auction_config,
-        ))
+        .evaluate_auction(PlaceBid::new(event.clone(), state.auction_config))
         .await??;
+    state.bus.notify(DecodedEvent::BidPlaced(event));
     Ok(Json(BidResultDto::from(result)))
 }
 

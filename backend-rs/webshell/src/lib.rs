@@ -8,6 +8,7 @@ pub mod expiry;
 pub mod forwarded;
 pub mod frontend;
 pub mod image_storage;
+pub mod live;
 pub mod oidc;
 pub mod provisioning;
 pub mod rate_limit;
@@ -48,6 +49,7 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
     // router's default 404 instead of falling through to the proxy.
     let api = Router::new()
         .route("/healthz", get(healthz))
+        .route("/events/stream", get(live::events_stream))
         .route("/login", get(oidc::login))
         .route("/signin-oidc", get(oidc::signin_oidc))
         .route("/logout", post(oidc::logout))
@@ -97,6 +99,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use axum::middleware::Next;
+    use futures_util::StreamExt;
     use openidconnect::{
         AuthUrl, ClientId, ClientSecret, IssuerUrl, JsonWebKeySet, RedirectUrl, TokenUrl,
         UserInfoUrl,
@@ -241,6 +244,8 @@ mod tests {
             config,
             store: crate::store::StoreHandle::start(test_pool(), AuctionConfig::default()),
             bus: crate::bus::BusHandle::new(),
+            hub: crate::live::LiveEventHub::new(),
+            shutdown: tokio::sync::watch::channel(()).1,
             oidc: test_oidc_client(),
             end_session: None,
             http: reqwest::Client::new(),
@@ -1225,5 +1230,67 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn connecting_over_the_hub_cap_surfaces_as_429() {
+        let state = test_state();
+        let user_id = Uuid::new_v4();
+
+        // The guards live inside the response bodies: bodies held open keep
+        // their connections registered.
+        let mut responses = Vec::new();
+        for _ in 0..crate::live::MAX_CONNECTIONS_PER_USER {
+            let response = crate::live::events_stream(
+                axum::extract::State(state.clone()),
+                crate::auth::CurrentUser(user_id),
+            )
+            .await
+            .expect("connections under the cap should succeed");
+            responses.push(response);
+        }
+
+        match crate::live::events_stream(
+            axum::extract::State(state.clone()),
+            crate::auth::CurrentUser(user_id),
+        )
+        .await
+        {
+            Err(WebshellError::TooManyRequests(_)) => {}
+            other => panic!("the capped connection should surface a 429, got {other:?}"),
+        }
+
+        // Releasing the bodies runs the disconnect cleanup.
+        drop(responses);
+        assert!(!state.hub.has_connections());
+    }
+
+    #[tokio::test]
+    async fn the_shutdown_watch_ends_the_stream_body() {
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
+        let mut state = test_state();
+        state.shutdown = shutdown_rx;
+        let user_id = Uuid::new_v4();
+
+        let response = crate::live::events_stream(
+            axum::extract::State(state.clone()),
+            crate::auth::CurrentUser(user_id),
+        )
+        .await
+        .expect("an uncapped connect should succeed");
+
+        // The C# linked ApplicationStopping: an open body must end when the
+        // server stops, or axum's graceful shutdown would wait on it forever
+        // (the hub channel never closes and no frame ever arrives).
+        shutdown_tx.send(()).expect("the watch keeps its receiver");
+        let mut body = response.into_body().into_data_stream();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(2), body.next()).await;
+
+        assert!(
+            matches!(done, Ok(None)),
+            "the stream should end after the shutdown watch fires, got {done:?}"
+        );
+        // The ended body ran its disconnect cleanup.
+        assert!(!state.hub.has_connections());
     }
 }

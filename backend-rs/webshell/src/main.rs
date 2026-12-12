@@ -70,10 +70,13 @@ async fn main() {
     let auction_config = config.auction_config;
     let store = webshell::store::StoreHandle::start(pool, auction_config);
 
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(());
     let state = AppState {
         config,
         store,
         bus: webshell::bus::BusHandle::new(),
+        hub: webshell::live::LiveEventHub::new(),
+        shutdown: shutdown_rx,
         oidc: Arc::new(oidc),
         end_session,
         http,
@@ -82,9 +85,10 @@ async fn main() {
         auction_config,
     };
 
-    // The store handle and the bus exist by now; the worker subscribes and
-    // reconciles before the server accepts traffic.
+    // The store handle and the bus exist by now; the workers subscribe and
+    // reconcile before the server accepts traffic.
     webshell::expiry::spawn(&state);
+    webshell::live::spawn(&state);
 
     let listener = match tokio::net::TcpListener::bind(state.config.bind_addr).await {
         Ok(listener) => listener,
@@ -96,11 +100,20 @@ async fn main() {
 
     tracing::info!("listening on {}", state.config.bind_addr);
 
+    // The watch says what the .NET linked `ApplicationStopping` token said:
+    // open stream bodies must end on shutdown, or axum's graceful shutdown
+    // would wait on them forever (hyper only completes a connection when
+    // its in-flight body does).
+    let stop = async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(());
+    };
+
     axum::serve(
         listener,
         build_router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(stop)
     .await
     .unwrap_or_else(|error| {
         eprintln!("server error: {error}");

@@ -1,54 +1,6 @@
-use rust_decimal::Decimal;
-use serde::{Deserialize, Serialize};
-use utoipa::{OpenApi, ToSchema};
-use uuid::Uuid;
+use utoipa::OpenApi;
 
-use webshell::{auctions, error::ProblemDetails, userinfo};
-
-// Doc-only contract for the /api/events/stream SSE endpoint, which has no
-// Rust implementation yet. Keeping it in the document preserves the C#
-// client contract (getApiEventsStream and the LiveEvent types) that
-// frontend/src/lib/live.ts builds on.
-#[derive(Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct LiveEvent {
-    pub kind: LiveEventKind,
-    pub r#type: LiveEventType,
-    pub auction_id: Uuid,
-    #[schema(required)]
-    pub title: Option<String>,
-    #[schema(required)]
-    pub price: Option<Decimal>,
-}
-
-#[derive(Deserialize, Serialize, ToSchema)]
-pub enum LiveEventKind {
-    Notification,
-    AuctionUpdated,
-}
-
-#[derive(Deserialize, Serialize, ToSchema)]
-pub enum LiveEventType {
-    Outbid,
-    Won,
-    Cancelled,
-    BidPlaced,
-    Closed,
-    Extended,
-}
-
-/// Streams live events to the signed-in user as server-sent events: targeted notifications (outbid, won, cancelled) and broadcast pings telling clients that an auction changed and should be refetched. Transient by design — only events committed while the stream is open are delivered; clients reconnect automatically.
-#[utoipa::path(
-    get,
-    path = "/api/events/stream",
-    tag = "Live",
-    responses(
-        (status = 200, description = "OK", content_type = "text/event-stream", body = LiveEvent),
-        (status = 429, description = "Too Many Requests", body = ProblemDetails),
-    )
-)]
-#[allow(dead_code)]
-fn live_events_stream() {}
+use webshell::{auctions, error::ProblemDetails, live, userinfo};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -67,7 +19,7 @@ fn live_events_stream() {}
         auctions::place_bid,
         auctions::profile_picture,
         userinfo::me,
-        live_events_stream,
+        live::events_stream,
     ),
     components(schemas(
         auctions::CreateAuctionRequest,
@@ -80,9 +32,9 @@ fn live_events_stream() {}
         auctions::IFormFile,
         userinfo::Me,
         userinfo::UserInfo,
-        LiveEvent,
-        LiveEventKind,
-        LiveEventType,
+        live::LiveEvent,
+        live::LiveEventKind,
+        live::LiveEventType,
         ProblemDetails,
     ))
 )]

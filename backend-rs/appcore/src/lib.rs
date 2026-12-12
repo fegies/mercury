@@ -20,4 +20,6 @@ pub use selectors::{
     AuctionLifecycleSelector, AuctionSelector, ClosedBeforeSelector, ListingSelector,
     OidIdentitySelector, UserSelector,
 };
-pub use state::{AuctionState, CatalogState, ListingState, UserState};
+pub use state::{
+    AuctionState, CatalogState, DistinctBidders, ListingState, OutbidReconstruction, UserState,
+};

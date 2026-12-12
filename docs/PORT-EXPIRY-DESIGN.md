@@ -1,6 +1,8 @@
 # Design: auction expiry (auto-close) port
 
-**Status: draft — not implemented.** Tracker reference: item 1 in
+**Status: the event bus has landed (this document's bus/contract/D1–D2
+decisions); the scheduler, the expiry worker and the startup reconcile are
+still unimplemented.** Tracker reference: item 1 in
 [`docs/PORT-STATUS.md`](PORT-STATUS.md). The app bus designed here is
 shared infrastructure: tracker item 2 (live events / SSE) builds on it,
 which is the rationale for porting the bus first.
@@ -71,8 +73,8 @@ handle. Five emission sites carry meaningful events today:
 | `create_auction` handler | `AuctionCreated` | output is the handler's own `AuctionCreated` input |
 | `extend_close` handler | `AuctionCloseExtended` | same |
 | `cancel_auction` handler | `AuctionCancelled` | same |
-| `close_auction` handler | `AuctionClosed` (full) | the `CloseAuction` evaluator's `Output` becomes `AuctionCloseOutcome { winner_user_id, winning_price }` — it already computes both for the event; returning them is free |
-| expiry worker after its own successful close | `AuctionClosed` | same |
+| `close_auction` handler | `AuctionClosed` (full) | `CloseAuction::Output` **is the committed event** — the evaluator returns the `AuctionClosed` it commits, so the emit cannot drift from what the store received |
+| expiry worker after its own successful close | `AuctionClosed` | emits its returned `Output` directly — with the output-event shape, the exact committed event falls out of the eval |
 
 `BidPlaced`, image and user-provisioning events are deferred to the SSE port
 (no subscriber consumes them before the bridge). The emission sites are
@@ -255,7 +257,7 @@ three outcomes:
 
 | eval outcome | Rust | action |
 |---|---|---|
-| committed | `Ok(Ok((AuctionCloseOutcome)))` | tracing `info!` ("auto-closed"), emit `AuctionClosed{Expired,…}` on the bus |
+| committed | `Ok(Ok(AuctionClosed))` | tracing `info!` ("auto-closed"), emit the returned committed event on the bus |
 | raced another writer | `Ok(Err(InvariantViolation))` | benign — a manual close/cancel won; **dismiss** (drop the entry) |
 | exhausted / store fault | `Err(EvalError)` | **re-arm**: `schedule(id, now + 10s)` (`RetryDelay`), `warn!` — the .NET code comment applies: without a re-arm, a lost scheduler entry would strand the auction open (still accepting bids) until the next restart |
 
@@ -295,7 +297,7 @@ accepted shape too).
 
 ## Wiring checklist (implementation order)
 
-1. `appcore`: `Clone` on `DecodedEvent`; `AuctionCloseOutcome` on
+1. `appcore`: `Clone` on `DecodedEvent`; the committed `AuctionClosed` as
    `CloseAuction::Output`; `AuctionLifecycleSelector`; `CatalogState` +
    `queries::open_auctions`; `scheduler::DeadlineScheduler` + unit tests.
 2. `webshell`: `bus.rs` (handle + tests); `AppState.bus`; the five emit
@@ -333,10 +335,10 @@ coverage.
 
 ## Open questions for review
 
-1. Emit-full-payload bus now (as designed) vs minimal `LifecycleChange{kind,
-   auction_id}` and richer payloads at SSE time — lean **full payloads**
-   because the expiry worker already needs `closure_time` and the event
-   structs exist.
+1. Full-payload bus vs minimal `LifecycleChange{kind, auction_id}` events —
+   **resolved by implementation**: the bus carries full `DecodedEvent`
+   payloads (`CloseAuction::Output` is the committed event, so emissions are
+   truthful by construction).
 2. `AuctionLifecycleSelector` as an event-type-only selector with zero
    clauses: fine today (the reconcile read never commits, so the
    advisory-lock/digest machinery is irrelevant), but should `EventStore`

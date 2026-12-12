@@ -282,29 +282,34 @@ a slow moment still leaves the deadline state exact.
 
 ### Reconcile (appcore additions)
 
-Startup reconciliation folds the four lifecycle event types out of the
-store and re-arms every open auction — restarts survive long-lived
-deadlines; this is also the drift guard for the single-process model:
+Startup reconciliation computes the open set and re-arms every open
+auction — restarts survive long-lived deadlines; this is also the drift
+guard for the single-process model. The open set is expressed in the
+store's query language — *the create/extend events of auctions not in the
+set of recorded closures* — instead of folding all closure history
+(what .NET's reconcile-read does):
 
-- `appcore::selectors`: `AuctionLifecycleSelector` — event types only
-  (`AUCTION_CLOSURE_EVENT_TYPES`), **no dimension clauses** (a read-only
-  scan; it never commits, so the advisory-lock/digest machinery is
-  irrelevant rather than bypassed).
-- `appcore::state`: `CatalogState { auctions: HashMap<Uuid, AuctionState> }`
-  aggregate, molded after `ListingState`: decode via
-  `events::decode_deserializer`, fold closure events into the per-auction
-  `AuctionState` the codebase already folds everywhere else. Diverging from
-  .NET on purpose (its fold retains every auction and filters `IsClosed`
-  at read): a close or cancel event **evicts** the entry, so the reconcile
-  fold holds only open auctions — its memory is bounded by the open set, not
-  the total auction count. Eviction is exact for committed logs: nothing can
-  produce a closure-lane event past closure (all evaluators reject on closed
-  state), and a malformed replay could add at worst one spurious re-arm,
-  which `handle_due` dismisses as a benign race.
+- `appcore::selectors`: `AuctionLifecycleSelector` — `[AUCTION_CREATED,
+  AUCTION_CLOSE_EXTENDED]` with `NotIn { auctionId, closures }`, where the
+  sub-select reads `[AUCTION_CLOSED, AUCTION_CANCELLED]` with no time
+  bound (the clause shape the listing scope established). Deleting is the
+  store's job, not the fold's: closed history beyond the closures index
+  is never read. It never commits, so the advisory-lock/digest machinery
+  is irrelevant rather than bypassed.
+- `appcore::state`: `CatalogState { open_auctions: HashMap<Uuid,
+  OffsetDateTime> }` aggregate, molded after `ListingState`: decode via
+  `events::decode_deserializer`, the later of create/extend per id wins
+  (sequence order). With the store scoping the closure question, the fold
+  needs no per-auction aggregate at all — its map is the open set's
+  deadlines, bounded by the open set rather than the total auction count
+  (.NET retains every auction and filters `IsClosed` at read;
+  store-scoping is strictly smaller and answers the same). `open()`
+  filters nil ids; nil can only arrive from a malformed replay, whose
+  worst outcome is one spurious re-arm that `handle_due` dismisses as a
+  benign race.
 - `appcore::queries`: `open_auctions(store) -> Result<Vec<OpenAuction>, S::Err>`
   where `pub struct OpenAuction { pub auction_id: Uuid, pub closure_time:
-  OffsetDateTime }` — skips closed auctions and nil ids exactly like .NET
-  does.
+  OffsetDateTime }` — the same open set .NET reports, minus the walk.
 
 Failure: best effort, like .NET — log `warn!` and keep the worker running
 (the failed reconciliation retries at the next restart; that is .NET's
@@ -354,10 +359,13 @@ coverage.
    **resolved by implementation**: the bus carries full `DecodedEvent`
    payloads (`CloseAuction::Output` is the committed event, so emissions are
    truthful by construction).
-2. `AuctionLifecycleSelector` as an event-type-only selector with zero
-   clauses: fine today (the reconcile read never commits, so the
-   advisory-lock/digest machinery is irrelevant), but should `EventStore`
-   ever grow a designated read-only query shape upstream, this selector
-   would move there (potential `wellspring` follow-up; dropped if answered).
+2. `AuctionLifecycleSelector` rides the decision-read machinery with a
+   `NotIn`-over-closures clause (the reconciliation read never commits, so
+   the advisory-lock/digest machinery is irrelevant). That clause shape also
+   answered the "unconstrained event scans" concern — the read is store-
+   scoped, not a wide fold; see the read-scoping rule in `agents.md`. Should
+   `EventStore` ever grow a designated read-only query shape upstream, this
+   selector would move there (potential `wellspring` follow-up; dropped if
+   answered).
 3. Names: `CatalogState` / `open_auctions` / `BusHandle` / `Due` — bikeshed
    welcome, semantics fixed.

@@ -140,6 +140,7 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 - User provisioning is event-sourced: `UserCreated` links an OIDC identity `(oidIss, oidSub)` to a `UserId`; `UserUpdated`/`UserRoleChanged` are keyed on `userId` alone so a user can hold multiple linked IdP identities. Roles are IdP-managed, the `mercury.role` claim is stamped from the live IdP claim at login
 - Handlers and evaluators are registered in DI (`StartupExtension.RegisterAppcoreServices`) and injected into controllers — never constructed manually
 - Commits run under READ COMMITTED with advisory locks derived from payload dimensions; `IncomingEventHandler` retries on `ConcurrencyConflictException` (sequential consistency by retry)
+- **Scope event-store reads; don't fold event history wide.** A read over unrestricted event history almost always has a more targeted formulation: narrow the event types to those that answer the question and let dimension clauses do the elimination — e.g. `NotIn` over a linked sub-select (`ListingSelector` for the recently-closed listing window; `AuctionLifecycleSelector` reads create/extend events only for never-closed auctions when reconciling expiry). A full-history fold is for migrations, not request or background paths.
 - Full scheme: `docs/events/dynamic-consistency-boundary.md`
 
 ## File Locations

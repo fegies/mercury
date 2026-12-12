@@ -60,7 +60,7 @@ The `/api` subtree is a nested router scoped with the session and rate-limit mid
 
 | Route | Method | Auth | Purpose |
 |---|---|---|---|
-| `/api/healthz` | GET | Anonymous | Liveness probe (JSON `"ok"`) |
+| `/api/healthz` | GET | Anonymous | Liveness probe (plain-text `ok`) |
 | `/api/login` | GET | Anonymous/sign-in | Starts (or resumes) the OIDC flow; `return_to` must be a local URL |
 | `/api/signin-oidc` | GET | Anonymous | OIDC callback: code exchange, provisioning, session stamp |
 | `/api/logout` | POST | User | Clears the session cookie; `?idp=1` also redirects to the IdP's end-session URL |

@@ -495,7 +495,9 @@ pub async fn logout(
             .http_get_url();
         return Ok(redirect_to(end_session_url.as_str()));
     }
-    Ok(axum::http::StatusCode::OK.into_response())
+    // The signed-out landing page exists client-side; the browser
+    // navigates there on the redirect.
+    Ok(redirect_to("/signedout"))
 }
 
 #[cfg(test)]

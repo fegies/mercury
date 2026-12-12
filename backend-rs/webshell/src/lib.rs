@@ -24,7 +24,6 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::http::StatusCode;
 use axum::middleware;
-use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use tower_sessions::cookie::Key;
 
@@ -85,8 +84,8 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
     app.layer(middleware::from_fn(frontend::security_headers))
 }
 
-async fn healthz() -> impl IntoResponse {
-    axum::Json("ok")
+async fn healthz() -> &'static str {
+    "ok"
 }
 
 #[cfg(test)]
@@ -364,18 +363,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn healthz_returns_json_ok_anonymously() {
+    async fn healthz_returns_ok_anonymously() {
         let response =
             get_response(test_state(), &Key::generate(), "GET", "/api/healthz", None).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
-            "application/json"
+            "text/plain; charset=utf-8"
         );
         let body = axum::body::to_bytes(response.into_body(), 64)
             .await
             .unwrap();
-        assert_eq!(body.as_ref(), b"\"ok\"");
+        assert_eq!(body.as_ref(), b"ok");
     }
 
     #[tokio::test]
@@ -592,12 +591,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signed_in_logout_clears_the_session() {
+    async fn signed_in_logout_clears_the_session_and_lands_on_signedout() {
         let user_id = Uuid::new_v4();
         let key = Key::generate();
         let cookie = signed_in_cookie(&key, user_id);
         let response = get_response(test_state(), &key, "POST", "/api/logout", Some(&cookie)).await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::FOUND);
+        assert_eq!(location(&response), "/signedout");
         let set_cookie = response
             .headers()
             .get(header::SET_COOKIE)
@@ -1227,7 +1227,7 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), 64)
             .await
             .unwrap();
-        assert_eq!(body.as_ref(), b"\"ok\"");
+        assert_eq!(body.as_ref(), b"ok");
 
         let response = get_response(state, &key, "GET", "/api/nope", None).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);

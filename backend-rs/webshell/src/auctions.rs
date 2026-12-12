@@ -6,7 +6,7 @@ use appcore::events::{
     AuctionCancelled, AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionCreated,
     AuctionImageRef, AuctionImagesAdded, AuctionImagesRemoved, AuctionUpdated, BidPlaced,
 };
-use appcore::services::AuctionSummary;
+use appcore::queries::AuctionSummary;
 use axum::extract::{Multipart, Path, State};
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
@@ -438,7 +438,7 @@ pub async fn list_auctions(
     let ids = auction_ids(&state, OffsetDateTime::now_utc()).await?;
     let mut summaries = Vec::new();
     for id in ids {
-        let Some(summary) = get_summary(&state, id, Some(current.0)).await? else {
+        let Some(summary) = state.store.auction_summary(id, Some(current.0)).await? else {
             continue;
         };
         if !admin && !summary.is_published {
@@ -466,7 +466,9 @@ pub async fn get_auction(
     session: Session,
     Path(id): Path<Uuid>,
 ) -> Result<Json<AuctionSummaryDto>, WebshellError> {
-    let summary = get_summary(&state, id, Some(current.0))
+    let summary = state
+        .store
+        .auction_summary(id, Some(current.0))
         .await?
         .ok_or(WebshellError::NotFound(None))?;
     if !is_admin(&session_roles(&session).await) && !summary.is_published {
@@ -529,7 +531,7 @@ pub async fn serve_image(
     session: Session,
     Path((auction_id, image_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, WebshellError> {
-    let auction_state = get_state(&state, auction_id).await?;
+    let auction_state = state.store.auction_state(auction_id).await?;
     if auction_state.auction_id == Uuid::nil() {
         return Err(WebshellError::NotFound(None));
     }
@@ -563,21 +565,6 @@ pub async fn profile_picture(
     Path(id): Path<Uuid>,
 ) -> Result<Response, WebshellError> {
     serve_blob(state.image_storage.as_ref(), PROFILE_PICTURE_AREA, id).await
-}
-
-async fn get_summary(
-    state: &AppState,
-    id: Uuid,
-    viewer_id: Option<Uuid>,
-) -> Result<Option<AuctionSummary>, WebshellError> {
-    state.store.auction_summary(id, viewer_id).await
-}
-
-async fn get_state(
-    state: &AppState,
-    auction_id: Uuid,
-) -> Result<appcore::state::AuctionState, WebshellError> {
-    state.store.auction_state(auction_id).await
 }
 
 /// The listing scope is a `ListingSelector` compiled in the store: creations

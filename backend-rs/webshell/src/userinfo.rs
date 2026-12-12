@@ -63,7 +63,7 @@ pub async fn me(
 ) -> Result<Json<Me>, WebshellError> {
     let roles = session_roles(&session).await;
 
-    let user = state.store.user_by_id(current.0).await?;
+    let user = state.store.user_state(current.0).await?;
 
     let Some(user) = user else {
         return Err(WebshellError::Forbid(None));

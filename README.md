@@ -98,6 +98,7 @@ via `ConnectionStrings__DefaultConnection`.
 
 | Document                                        | Contents                                     |
 | ----------------------------------------------- | -------------------------------------------- |
+| [`docs/PORT-STATUS.md`](docs/PORT-STATUS.md)    | .NET → Rust rewrite tracker: ported vs pending |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)  | System architecture, routing, data model     |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)      | Container deployment, env vars, volume, TLS  |
 | [`docs/bids.md`](docs/bids.md)                  | Bidding rules and semantics                  |

@@ -1,3 +1,3 @@
 pub mod handler;
 pub mod listing;
-pub mod services;
+pub mod queries;

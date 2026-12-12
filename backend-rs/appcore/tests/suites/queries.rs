@@ -4,7 +4,7 @@ use wellspring::evaluate_event_async;
 
 use appcore::config::AuctionConfig;
 use appcore::evaluators::{ProvisionUser, ProvisionUserInput};
-use appcore::services::{AuctionService, UserService};
+use appcore::queries;
 use appcore::{
     AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionImagesAdded, AuctionUpdated,
     USER_UPDATED,
@@ -44,9 +44,10 @@ fn bid_row(
 #[tokio::test]
 async fn get_auction_state_returns_empty_for_unknown_id() {
     let mut store = InMemoryEventStore::new();
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(Uuid::new_v4()).await.unwrap();
+    let state = queries::auction_state(&mut store, Uuid::new_v4())
+        .await
+        .unwrap();
 
     assert_eq!(state.auction_id, Uuid::nil());
 }
@@ -56,9 +57,10 @@ async fn get_auction_state_reconstructs_from_created_event() {
     let auction_id = Uuid::new_v4();
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created_event(auction_id, None), 1)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.auction_id, auction_id);
     assert_eq!(state.title, "Test Auction");
@@ -74,9 +76,10 @@ async fn get_auction_state_honours_explicit_unpublished_flag() {
     let auction_id = Uuid::new_v4();
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created_event(auction_id, Some(false)), 1)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert!(!state.is_published);
 }
@@ -92,9 +95,10 @@ async fn get_auction_state_published_flag_incorporates_update() {
     };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&updated, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert!(state.is_published);
 }
@@ -111,9 +115,10 @@ async fn get_auction_state_incorporates_update() {
     };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&updated, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.title, "Updated Title");
     assert_eq!(state.description, "A description");
@@ -151,9 +156,10 @@ async fn get_auction_state_incorporates_images_added_and_removed() {
         StoredRow::new(&images_added, 2),
         StoredRow::new(&images_removed, 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.images.len(), 1);
     assert_eq!(state.images[0].id, image2_id);
@@ -169,9 +175,10 @@ async fn get_auction_state_incorporates_close_extension() {
     };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&extended, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.closure_time, extended.new_closure_time);
 }
@@ -188,9 +195,10 @@ async fn get_auction_state_incorporates_closed() {
     };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&closed, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert!(state.is_closed);
     assert!(!state.is_cancelled);
@@ -203,9 +211,10 @@ async fn get_auction_state_incorporates_cancelled() {
     let cancelled = appcore::AuctionCancelled { auction_id };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&cancelled, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert!(state.is_closed);
     assert!(state.is_cancelled);
@@ -228,9 +237,10 @@ async fn get_auction_state_later_close_does_not_reset_cancellation() {
         StoredRow::new(&cancelled, 2),
         StoredRow::new(&closed, 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert!(state.is_closed);
     assert!(state.is_cancelled);
@@ -256,9 +266,10 @@ async fn get_auction_state_orders_by_sequence_id() {
         StoredRow::new(&update1, 2),
         StoredRow::new(&update2, 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.title, "Second update");
 }
@@ -283,9 +294,10 @@ async fn get_auction_state_reverse_sequence_id_produces_different_result() {
         StoredRow::new(&update2, 2),
         StoredRow::new(&update1, 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.title, "First update");
 }
@@ -301,9 +313,10 @@ async fn get_auction_state_ignores_events_for_other_auctions() {
         StoredRow::new(&created, 1),
         StoredRow::new(&other_created, 2),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let state = service.get_auction_state(auction_id).await.unwrap();
+    let state = queries::auction_state(&mut store, auction_id)
+        .await
+        .unwrap();
 
     assert_eq!(state.auction_id, auction_id);
     assert_eq!(state.title, "Test Auction");
@@ -312,12 +325,11 @@ async fn get_auction_state_ignores_events_for_other_auctions() {
 #[tokio::test]
 async fn get_auction_summary_returns_null_for_unknown_id() {
     let mut store = InMemoryEventStore::new();
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(Uuid::new_v4(), None)
-        .await
-        .unwrap();
+    let summary =
+        queries::auction_summary(&mut store, AuctionConfig::default(), Uuid::new_v4(), None)
+            .await
+            .unwrap();
 
     assert!(summary.is_none());
 }
@@ -329,10 +341,8 @@ async fn get_auction_summary_cancelled_auction_is_cancelled_true() {
     let cancelled = appcore::AuctionCancelled { auction_id };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&cancelled, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, None)
+    let summary = queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, None)
         .await
         .unwrap()
         .unwrap();
@@ -353,10 +363,8 @@ async fn get_auction_summary_normally_closed_auction_is_not_cancelled() {
     };
     let mut store = InMemoryEventStore::new();
     store.seed([StoredRow::new(&created, 1), StoredRow::new(&closed, 2)]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, None)
+    let summary = queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, None)
         .await
         .unwrap()
         .unwrap();
@@ -383,10 +391,8 @@ async fn get_auction_summary_returns_correct_summary() {
         StoredRow::new(&created, 1),
         StoredRow::new(&images_added, 2),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, None)
+    let summary = queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, None)
         .await
         .unwrap()
         .unwrap();
@@ -413,13 +419,12 @@ async fn get_auction_summary_populates_current_bid_and_self_visibility() {
         bid_row(auction_id, me, dec(10000), 2),
         bid_row(auction_id, other, dec(6000), 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, Some(me))
-        .await
-        .unwrap()
-        .unwrap();
+    let summary =
+        queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, Some(me))
+            .await
+            .unwrap()
+            .unwrap();
 
     assert_eq!(summary.current_bid, Some(dec(6050)));
     assert_eq!(summary.my_highest, Some(dec(10000)));
@@ -437,13 +442,12 @@ async fn get_auction_summary_viewer_behind_highest_is_not_revealed_as_highest() 
         bid_row(auction_id, leader, dec(10000), 2),
         bid_row(auction_id, me, dec(6000), 3),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, Some(me))
-        .await
-        .unwrap()
-        .unwrap();
+    let summary =
+        queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, Some(me))
+            .await
+            .unwrap()
+            .unwrap();
 
     assert_eq!(summary.current_bid, Some(dec(6050)));
     assert_eq!(summary.my_highest, Some(dec(6000)));
@@ -460,13 +464,16 @@ async fn get_auction_summary_unrelated_viewer_sees_price_but_no_bidder_info() {
         StoredRow::new(&created_event(auction_id, None), 1),
         bid_row(auction_id, leader, dec(10000), 2),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, Some(viewer))
-        .await
-        .unwrap()
-        .unwrap();
+    let summary = queries::auction_summary(
+        &mut store,
+        AuctionConfig::default(),
+        auction_id,
+        Some(viewer),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     assert_eq!(summary.current_bid, Some(dec(2500)));
     assert_eq!(summary.my_highest, None);
@@ -486,13 +493,12 @@ async fn get_auction_summary_third_place_viewer_still_sees_own_max() {
         bid_row(auction_id, b, dec(9000), 3),
         bid_row(auction_id, me, dec(6000), 4),
     ]);
-    let mut service = AuctionService::new(&mut store, AuctionConfig::default());
 
-    let summary = service
-        .get_auction_summary(auction_id, Some(me))
-        .await
-        .unwrap()
-        .unwrap();
+    let summary =
+        queries::auction_summary(&mut store, AuctionConfig::default(), auction_id, Some(me))
+            .await
+            .unwrap()
+            .unwrap();
 
     assert_eq!(summary.current_bid, Some(dec(9050)));
     assert_eq!(summary.my_highest, Some(dec(6000)));
@@ -570,8 +576,7 @@ async fn execute_changed_profile_appends_user_updated_and_replays_to_same_state(
     .unwrap()
     .unwrap();
 
-    let hint = UserService::new(&mut store)
-        .find_user_id_by_oid_identity("https://idp.example.org", "sub-1")
+    let hint = queries::user_id_by_oid_identity(&mut store, "https://idp.example.org", "sub-1")
         .await
         .unwrap()
         .unwrap();
@@ -595,8 +600,7 @@ async fn execute_changed_profile_appends_user_updated_and_replays_to_same_state(
     assert_eq!(store.events().len(), 2);
     assert_eq!(store.events()[1].event_type, USER_UPDATED);
 
-    let state = UserService::new(&mut store)
-        .get_user_by_id(first.user_id)
+    let state = queries::user_state(&mut store, first.user_id)
         .await
         .unwrap()
         .unwrap();

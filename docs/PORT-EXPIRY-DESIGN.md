@@ -293,9 +293,14 @@ deadlines; this is also the drift guard for the single-process model:
 - `appcore::state`: `CatalogState { auctions: HashMap<Uuid, AuctionState> }`
   aggregate, molded after `ListingState`: decode via
   `events::decode_deserializer`, fold closure events into the per-auction
-  `AuctionState` the codebase already folds everywhere else. `is_closed` is
-  set by both the `AuctionClosed` and `AuctionCancelled` folds (`state.rs`),
-  matching the .NET `IsClosed`-only filter.
+  `AuctionState` the codebase already folds everywhere else. Diverging from
+  .NET on purpose (its fold retains every auction and filters `IsClosed`
+  at read): a close or cancel event **evicts** the entry, so the reconcile
+  fold holds only open auctions — its memory is bounded by the open set, not
+  the total auction count. Eviction is exact for committed logs: nothing can
+  produce a closure-lane event past closure (all evaluators reject on closed
+  state), and a malformed replay could add at worst one spurious re-arm,
+  which `handle_due` dismisses as a benign race.
 - `appcore::queries`: `open_auctions(store) -> Result<Vec<OpenAuction>, S::Err>`
   where `pub struct OpenAuction { pub auction_id: Uuid, pub closure_time:
   OffsetDateTime }` — skips closed auctions and nil ids exactly like .NET

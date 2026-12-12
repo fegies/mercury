@@ -218,6 +218,75 @@ impl Aggregate for ListingState {
     }
 }
 
+/// The expiry reconcile's read model: one `AuctionState` per known auction,
+/// folded from the closure event types the `AuctionLifecycleSelector` reads.
+/// Entries self-init on their first event; malformed or unrelated replay
+/// events are ignored defensively like `ListingState`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CatalogState {
+    auctions: HashMap<Uuid, AuctionState>,
+}
+
+impl CatalogState {
+    pub fn empty() -> Self {
+        Self {
+            auctions: HashMap::new(),
+        }
+    }
+
+    /// The auctions to re-arm: created (a non-nil id) and neither closed nor
+    /// cancelled.
+    pub fn open(&self) -> impl Iterator<Item = &AuctionState> {
+        self.auctions
+            .values()
+            .filter(|state| state.auction_id != Uuid::nil() && !state.is_closed)
+    }
+
+    fn state_of(&mut self, auction_id: Uuid) -> &mut AuctionState {
+        self.auctions
+            .entry(auction_id)
+            .or_insert_with(AuctionState::seed)
+    }
+}
+
+impl Aggregate for CatalogState {
+    fn seed() -> Self {
+        Self::empty()
+    }
+
+    fn include_event<'de, D: serde::Deserializer<'de>>(
+        &mut self,
+        _insertion_time: OffsetDateTime,
+        event_type: &str,
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
+        match events::decode_deserializer(event_type, event_payload)? {
+            DecodedEvent::AuctionCreated(event) => {
+                self.state_of(event.auction_id).incorporate_created(&event);
+            }
+            DecodedEvent::AuctionCloseExtended(event) => {
+                self.state_of(event.auction_id).closure_time = event.new_closure_time;
+            }
+            DecodedEvent::AuctionClosed(event) => {
+                let state = self.state_of(event.auction_id);
+                state.is_closed = true;
+                state.winner_user_id = event.winner_user_id;
+                state.winning_price = event.winning_price;
+            }
+            DecodedEvent::AuctionCancelled(event) => {
+                let state = self.state_of(event.auction_id);
+                state.is_closed = true;
+                state.is_cancelled = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserState {
     pub user_id: Uuid,

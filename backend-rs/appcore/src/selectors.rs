@@ -192,3 +192,21 @@ impl wellspring::EventSelector for ListingSelector {
         action(&[AUCTION_CREATED], &mut clauses);
     }
 }
+
+/// The expiry reconcile's scope: the closure event types across every
+/// auction. It reads and never commits, so no dimension clauses — the
+/// advisory-lock/digest machinery is irrelevant.
+#[derive(Clone, Copy, Debug)]
+pub struct AuctionLifecycleSelector;
+
+impl wellspring::EventSelector for AuctionLifecycleSelector {
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        action(AUCTION_CLOSURE_EVENT_TYPES, &mut core::iter::empty());
+    }
+}

@@ -2,6 +2,7 @@ pub mod config;
 pub mod evaluators;
 pub mod events;
 pub mod queries;
+pub mod scheduler;
 pub mod selectors;
 pub mod state;
 
@@ -13,8 +14,10 @@ pub use events::{
     BID_PLACED, BidPlaced, DecodeError, DecodedEvent, USER_CREATED, USER_EVENT_TYPES,
     USER_ROLE_CHANGED, USER_UPDATED, UserCreated, UserRoleChanged, UserUpdated,
 };
-pub use queries::AuctionSummary;
+pub use queries::{AuctionSummary, OpenAuction};
+pub use scheduler::{DeadlineScheduler, Due, WAKE_CAP};
 pub use selectors::{
-    AuctionSelector, ClosedBeforeSelector, ListingSelector, OidIdentitySelector, UserSelector,
+    AuctionLifecycleSelector, AuctionSelector, ClosedBeforeSelector, ListingSelector,
+    OidIdentitySelector, UserSelector,
 };
-pub use state::{AuctionState, ListingState, UserState};
+pub use state::{AuctionState, CatalogState, ListingState, UserState};

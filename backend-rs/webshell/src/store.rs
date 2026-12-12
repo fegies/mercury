@@ -3,7 +3,7 @@ use std::pin::Pin;
 
 use appcore::config::AuctionConfig;
 use appcore::evaluators::{AuctionDecision, InvariantViolation, evaluate_auction};
-use appcore::queries::{self, AuctionSummary};
+use appcore::queries::{self, AuctionSummary, OpenAuction};
 use appcore::state::{AuctionState, UserState};
 use deadpool_postgres::{Object, Pool};
 use futures_util::FutureExt;
@@ -25,7 +25,7 @@ type Job = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>> + Send>;
 // the infrastructure error `EvalError`. `TErr` is generic in `dispatch_eval`
 // because only the auction world pins it to `InvariantViolation`; user
 // provisioning carries its own decision error through the same wrapper.
-type EvalOutcome<T> = Result<Result<T, InvariantViolation>, EvalError>;
+pub(crate) type EvalOutcome<T> = Result<Result<T, InvariantViolation>, EvalError>;
 
 // The query world's internal error: the same `Some(message)` shape every
 // query path maps today.
@@ -178,6 +178,20 @@ impl StoreHandle {
     ) -> impl Future<Output = Result<Vec<Uuid>, WebshellError>> + '_ {
         self.dispatch_query(move |mut object| async move {
             queries::listing_auction_ids(&mut PostgresStore::new(&mut **object), closed_before)
+                .await
+                .map_err(internal)
+        })
+    }
+
+    /// The open set the expiry worker re-arms after a restart: created
+    /// auctions the closure fold marks neither closed nor cancelled.
+    /// Compiled from the `AuctionLifecycleSelector`, which spans every
+    /// auction — the reconcile scan the design accepts.
+    pub fn open_auctions(
+        &self,
+    ) -> impl Future<Output = Result<Vec<OpenAuction>, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::open_auctions(&mut PostgresStore::new(&mut **object))
                 .await
                 .map_err(internal)
         })

@@ -16,10 +16,10 @@ implementation; the frontend's OpenAPI client is regenerated from the **Rust**
 generator (`backend-rs/webshell/src/bin/openapi.rs` writes
 `backend/webshell/openapi/webshell_backend.json`, the same path as before).
 HTTP endpoint coverage is near-complete and the event-sourcing port is solid.
-The remaining functional gap is the **real-time layer**: the SSE/live-events
-pipeline and the auction-expiry background worker are not ported yet, which
-means production currently never auto-closes auctions past their closure time
-and delivers no push notifications or live price updates.
+Auction expiry is ported (item 1: scheduler + worker + startup reconcile), so
+the remaining functional gap is the **real-time layer**: the SSE/live-events
+pipeline is not ported yet, which means production delivers no push
+notifications or live price updates.
 
 ## Ported and verified (parity confirmed)
 
@@ -48,16 +48,26 @@ checks `is_closed`), and no winner is computed for expiry.
   (`AuctionExpiryWorker`, `AuctionDeadlineScheduler`, `AuctionExpiryElapsed`),
   incl. startup reconcile of open auctions (`ReconcileOpenAuctions`).
 - Reference tests: `backend/appcore.Tests/Expiry/*`.
-- Rust target: no equivalent exists; `backend-rs` has no background tasks at
-  all so far. Needs a scheduler + expiry loop + startup reconcile, wired into
-  the store dispatch path (`webshell/src/store.rs`).
-- Design: [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md) (draft —
-  includes the app bus groundwork that item 2 will ride on).
+- Rust target (landed): `appcore/src/scheduler.rs` — a pure
+  `DeadlineScheduler` (`now` as a parameter, latest-wins map + stale-skipping
+  heap, 24 h wake cap); `webshell/src/expiry.rs` — the subscribe-first
+  worker (`subscribe → reconcile → select!{ bus arm, wake arm }`,
+  `handle_due` maps commit / raced / fault, with a 10 s re-arm on faults),
+  spawned from `main` before the server binds; reconcile reads
+  `queries::open_auctions` through a `StoreHandle` pass-through. Store access
+  stays on the dispatch path; the closed event emitted post-commit is
+  `CloseAuction::Output` itself.
+- Design: [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md) (implemented
+  across the bus PR and this one; the bus-contract section is the piece
+  item 2's SSE bridge builds on).
 
-- [ ] Port deadline scheduler (in-memory wakeup index, reschedule semantics)
-- [ ] Port worker loop (emit `AuctionClosed{Reason=Expired}`, retry re-arm)
-- [ ] Startup reconciliation of open auctions (survive restarts)
-- [ ] Tests mirroring `AuctionExpiryWorkerTests` / `AuctionExpiryEndToEndTests`
+- [x] Port deadline scheduler (in-memory wakeup index, reschedule semantics)
+- [x] Port worker loop (emit `AuctionClosed{Reason=Expired}`, retry re-arm)
+- [x] Startup reconciliation of open auctions (survive restarts)
+- [x] Tests mirroring `AuctionExpiryWorkerTests` /
+      `AuctionExpiryEndToEndTests` (unit + fixture level; the process-level
+      e2e assertion lands with the re-enabled integration suite, per the
+      design's testing plan)
 
 ### 2. Live events / SSE pipeline
 

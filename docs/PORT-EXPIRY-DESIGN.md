@@ -1,8 +1,8 @@
 # Design: auction expiry (auto-close) port
 
-**Status: the event bus has landed (this document's bus/contract/D1–D2
-decisions); the scheduler, the expiry worker and the startup reconcile are
-still unimplemented.** Tracker reference: item 1 in
+**Status: implemented — bus, scheduler, worker and startup reconcile all
+landed; the short-closure e2e assertion (re-enabled integration suite) and
+the SSE bridge are the remaining follow-ups.** Tracker reference: item 1 in
 [`docs/PORT-STATUS.md`](PORT-STATUS.md). The app bus designed here is
 shared infrastructure: tracker item 2 (live events / SSE) builds on it,
 which is the rationale for porting the bus first.
@@ -191,8 +191,8 @@ pub struct DeadlineScheduler {
 impl DeadlineScheduler {
     pub fn schedule(&mut self, auction_id: Uuid, deadline: OffsetDateTime); // latest wins
     pub fn remove(&mut self, auction_id: Uuid);
-    pub fn due(&mut self, now: OffsetDateTime) -> Vec<Due>; // pops matured entries whose map deadline matches (skip stale)
-    pub fn next_wake(&self, now: OffsetDateTime) -> Option<Duration>; // 0 if a due is ready; capped at 24h
+    pub fn due(&mut self, now: OffsetDateTime) -> Vec<Due>; // pops matured entries whose map deadline matches (skip stale); holding a fired entry, like .NET's TryGetNextDue
+    pub fn next_wake(&self, now: OffsetDateTime) -> Option<Duration>; // 0 if a due is ready; derived from the map; capped at 24h
     pub fn len(&self) -> usize;
 }
 ```
@@ -203,7 +203,13 @@ timestamp still equals the map's current deadline; the timer wait never sits
 parked beyond the **24 h cap**, and every wake re-derives wall-clock from
 `OffsetDateTime::now_utc()`, so clock jumps resync at worst at the cap; an
 auction removed from the map never fires (its stale heap entries self-clear
-on pickup).
+on pickup). Two realized divergences, both strictly simplifying: `due` also
+*removes the fired entry from the map* (like .NET's `TryGetNextDue` —
+otherwise a dead deadline would leave `next_wake` stuck at zero and spin
+the loop), and `next_wake` reads the map only, no heap peek (a stale heap
+head costs .NET an extra zero-wake; the map can never over-sleep nor miss
+its earliest deadline because every live map entry has a matching heap
+entry).
 
 The two "lost-wakeup" channels are structurally bounded:
 1. a *schedule-change flag* lost by the driver costs nothing — the driver
@@ -276,24 +282,34 @@ a slow moment still leaves the deadline state exact.
 
 ### Reconcile (appcore additions)
 
-Startup reconciliation folds the four lifecycle event types out of the
-store and re-arms every open auction — restarts survive long-lived
-deadlines; this is also the drift guard for the single-process model:
+Startup reconciliation computes the open set and re-arms every open
+auction — restarts survive long-lived deadlines; this is also the drift
+guard for the single-process model. The open set is expressed in the
+store's query language — *the create/extend events of auctions not in the
+set of recorded closures* — instead of folding all closure history
+(what .NET's reconcile-read does):
 
-- `appcore::selectors`: `AuctionLifecycleSelector` — event types only
-  (`AUCTION_CLOSURE_EVENT_TYPES`), **no dimension clauses** (a read-only
-  scan; it never commits, so the advisory-lock/digest machinery is
-  irrelevant rather than bypassed).
-- `appcore::state`: `CatalogState { auctions: HashMap<Uuid, AuctionState> }`
-  aggregate, molded after `ListingState`: decode via
-  `events::decode_deserializer`, fold closure events into the per-auction
-  `AuctionState` the codebase already folds everywhere else. `is_closed` is
-  set by both the `AuctionClosed` and `AuctionCancelled` folds (`state.rs`),
-  matching the .NET `IsClosed`-only filter.
+- `appcore::selectors`: `AuctionLifecycleSelector` — `[AUCTION_CREATED,
+  AUCTION_CLOSE_EXTENDED]` with `NotIn { auctionId, closures }`, where the
+  sub-select reads `[AUCTION_CLOSED, AUCTION_CANCELLED]` with no time
+  bound (the clause shape the listing scope established). Deleting is the
+  store's job, not the fold's: closed history beyond the closures index
+  is never read. It never commits, so the advisory-lock/digest machinery
+  is irrelevant rather than bypassed.
+- `appcore::state`: `CatalogState { open_auctions: HashMap<Uuid,
+  OffsetDateTime> }` aggregate, molded after `ListingState`: decode via
+  `events::decode_deserializer`, the later of create/extend per id wins
+  (sequence order). With the store scoping the closure question, the fold
+  needs no per-auction aggregate at all — its map is the open set's
+  deadlines, bounded by the open set rather than the total auction count
+  (.NET retains every auction and filters `IsClosed` at read;
+  store-scoping is strictly smaller and answers the same). `open()`
+  filters nil ids; nil can only arrive from a malformed replay, whose
+  worst outcome is one spurious re-arm that `handle_due` dismisses as a
+  benign race.
 - `appcore::queries`: `open_auctions(store) -> Result<Vec<OpenAuction>, S::Err>`
   where `pub struct OpenAuction { pub auction_id: Uuid, pub closure_time:
-  OffsetDateTime }` — skips closed auctions and nil ids exactly like .NET
-  does.
+  OffsetDateTime }` — the same open set .NET reports, minus the walk.
 
 Failure: best effort, like .NET — log `warn!` and keep the worker running
 (the failed reconciliation retries at the next restart; that is .NET's
@@ -315,7 +331,7 @@ accepted shape too).
 
 | What | Where | Shape |
 |---|---|---|
-| Scheduler: latest-wins, stale-skip, due ordering, 24 h cap, next_wake | `appcore/tests/scheduler.rs` | pure, explicit `now` — no timers |
+| Scheduler: latest-wins, stale-skip, due ordering, 24 h cap, next_wake | `appcore/tests/suites/scheduler.rs` | pure, explicit `now` — no timers |
 | Reconcile fold: open set over create/extend/close/cancel interplay (mirror of `queries.rs` fixture style incl. cross-auction isolation) | `appcore/tests/suites/queries.rs` (new cases) | `InMemoryEventStore` fixture events |
 | Outcome interpretation (commit / reject / re-arm) | `webshell/src/expiry.rs` `#[cfg(test)]` over a factored `interpret(...)` fn | no store needed |
 | Bus: fan-out to all subscribers, notify-when-no-subscribers, `Lagged` surfaced on over-cap readers, `Closed` is distinguishable | `webshell/src/bus.rs` `#[cfg(test)]` | tiny-cap channel, task-free |
@@ -343,10 +359,13 @@ coverage.
    **resolved by implementation**: the bus carries full `DecodedEvent`
    payloads (`CloseAuction::Output` is the committed event, so emissions are
    truthful by construction).
-2. `AuctionLifecycleSelector` as an event-type-only selector with zero
-   clauses: fine today (the reconcile read never commits, so the
-   advisory-lock/digest machinery is irrelevant), but should `EventStore`
-   ever grow a designated read-only query shape upstream, this selector
-   would move there (potential `wellspring` follow-up; dropped if answered).
+2. `AuctionLifecycleSelector` rides the decision-read machinery with a
+   `NotIn`-over-closures clause (the reconciliation read never commits, so
+   the advisory-lock/digest machinery is irrelevant). That clause shape also
+   answered the "unconstrained event scans" concern — the read is store-
+   scoped, not a wide fold; see the read-scoping rule in `agents.md`. Should
+   `EventStore` ever grow a designated read-only query shape upstream, this
+   selector would move there (potential `wellspring` follow-up; dropped if
+   answered).
 3. Names: `CatalogState` / `open_auctions` / `BusHandle` / `Due` — bikeshed
    welcome, semantics fixed.

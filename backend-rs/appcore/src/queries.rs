@@ -6,8 +6,10 @@ use wellspring::{Aggregate, EventSelector, EventStore};
 
 use crate::config::AuctionConfig;
 use crate::evaluators::bid_pricing;
-use crate::selectors::{AuctionSelector, ListingSelector, OidIdentitySelector, UserSelector};
-use crate::state::{AuctionState, ListingState, UserState};
+use crate::selectors::{
+    AuctionLifecycleSelector, AuctionSelector, ListingSelector, OidIdentitySelector, UserSelector,
+};
+use crate::state::{AuctionState, CatalogState, ListingState, UserState};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuctionSummary {
@@ -88,6 +90,30 @@ pub async fn listing_auction_ids<S: EventStore>(
     let selector = ListingSelector::new(closed_before);
     let state = project::<S, ListingState>(store, &selector).await?;
     Ok(state.ids().to_vec())
+}
+
+/// An auction still open per the closure-event fold, what the expiry worker
+/// re-arms after a restart. The map order of the fold is arbitrary; the
+/// deadlines are re-armed independently.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenAuction {
+    pub auction_id: Uuid,
+    pub closure_time: OffsetDateTime,
+}
+
+/// The auctions to auto-close: the store reads the create/extend events of
+/// auctions with no recorded close/cancel; the fold keeps the latest
+/// deadline per id.
+pub async fn open_auctions<S: EventStore>(store: &mut S) -> Result<Vec<OpenAuction>, S::Err> {
+    let selector = AuctionLifecycleSelector::new();
+    let state = project::<S, CatalogState>(store, &selector).await?;
+    Ok(state
+        .open()
+        .map(|(auction_id, closure_time)| OpenAuction {
+            auction_id: *auction_id,
+            closure_time: *closure_time,
+        })
+        .collect())
 }
 
 pub async fn auction_summary<S: EventStore>(

@@ -218,6 +218,56 @@ impl Aggregate for ListingState {
     }
 }
 
+/// The expiry reconcile's read model: the current deadline per still-open
+/// auction. The selector passes only the create/extend events of auctions
+/// with no recorded closure, so the fold never sees closed history and the
+/// map is bounded by the open set; the later of the two events wins (replay
+/// is in sequence order). Malformed or unrelated replay events are ignored
+/// defensively like `ListingState`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CatalogState {
+    open_auctions: HashMap<Uuid, OffsetDateTime>,
+}
+
+impl CatalogState {
+    /// The auctions to re-arm: id and deadline, a non-nil id (nil can only
+    /// arrive from a malformed replay and cannot be armed).
+    pub fn open(&self) -> impl Iterator<Item = (&Uuid, &OffsetDateTime)> {
+        self.open_auctions
+            .iter()
+            .filter(|(auction_id, _)| **auction_id != Uuid::nil())
+    }
+}
+
+impl Aggregate for CatalogState {
+    fn seed() -> Self {
+        Self::default()
+    }
+
+    fn include_event<'de, D: serde::Deserializer<'de>>(
+        &mut self,
+        _insertion_time: OffsetDateTime,
+        event_type: &str,
+        event_payload: D,
+    ) -> Result<(), D::Error>
+    where
+        D::Error: core::error::Error + Send + Sync + 'static,
+    {
+        match events::decode_deserializer(event_type, event_payload)? {
+            DecodedEvent::AuctionCreated(event) => {
+                self.open_auctions
+                    .insert(event.auction_id, event.closure_time);
+            }
+            DecodedEvent::AuctionCloseExtended(event) => {
+                self.open_auctions
+                    .insert(event.auction_id, event.new_closure_time);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct UserState {
     pub user_id: Uuid,

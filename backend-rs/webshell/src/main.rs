@@ -82,6 +82,10 @@ async fn main() {
         auction_config,
     };
 
+    // The store handle and the bus exist by now; the worker subscribes and
+    // reconciles before the server accepts traffic.
+    webshell::expiry::spawn(&state);
+
     let listener = match tokio::net::TcpListener::bind(state.config.bind_addr).await {
         Ok(listener) => listener,
         Err(error) => {

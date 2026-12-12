@@ -505,6 +505,122 @@ async fn get_auction_summary_third_place_viewer_still_sees_own_max() {
     assert!(!summary.is_highest_bidder);
 }
 
+#[tokio::test]
+async fn open_auctions_returns_created_auctions_with_their_closure_time() {
+    let auction_id = Uuid::new_v4();
+    let created = created_event(auction_id, None);
+    let mut store = InMemoryEventStore::new();
+    store.seed([StoredRow::new(&created, 1)]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].auction_id, auction_id);
+    assert_eq!(open[0].closure_time, created.closure_time);
+}
+
+#[tokio::test]
+async fn open_auctions_reports_the_extended_closure_time() {
+    let auction_id = Uuid::new_v4();
+    let created = created_event(auction_id, None);
+    let extended = AuctionCloseExtended {
+        auction_id,
+        new_closure_time: test_now() + time::Duration::days(21),
+    };
+    let mut store = InMemoryEventStore::new();
+    store.seed([StoredRow::new(&created, 1), StoredRow::new(&extended, 2)]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].auction_id, auction_id);
+    assert_eq!(open[0].closure_time, extended.new_closure_time);
+}
+
+#[tokio::test]
+async fn open_auctions_omits_closed_auctions() {
+    let auction_id = Uuid::new_v4();
+    let created = created_event(auction_id, None);
+    let closed = AuctionClosed {
+        auction_id,
+        reason: AuctionCloseReason::Manual,
+        winner_user_id: None,
+        winning_price: None,
+    };
+    let mut store = InMemoryEventStore::new();
+    store.seed([StoredRow::new(&created, 1), StoredRow::new(&closed, 2)]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert!(open.is_empty());
+}
+
+#[tokio::test]
+async fn open_auctions_omits_cancelled_auctions() {
+    let auction_id = Uuid::new_v4();
+    let created = created_event(auction_id, None);
+    let cancelled = appcore::AuctionCancelled { auction_id };
+    let mut store = InMemoryEventStore::new();
+    store.seed([StoredRow::new(&created, 1), StoredRow::new(&cancelled, 2)]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert!(open.is_empty());
+}
+
+#[tokio::test]
+async fn open_auctions_isolates_auctions_from_each_others_closures() {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let closed = AuctionClosed {
+        auction_id: first,
+        reason: AuctionCloseReason::Manual,
+        winner_user_id: None,
+        winning_price: None,
+    };
+    let mut store = InMemoryEventStore::new();
+    store.seed([
+        StoredRow::new(&created_event(first, None), 1),
+        StoredRow::new(&created_event(second, None), 2),
+        StoredRow::new(&closed, 3),
+    ]);
+
+    let mut open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert_eq!(open.len(), 1);
+    assert_eq!(open.pop().unwrap().auction_id, second);
+}
+
+#[tokio::test]
+async fn open_auctions_skips_a_nil_id_creation() {
+    let mut store = InMemoryEventStore::new();
+    store.seed([StoredRow::new(&created_event(Uuid::nil(), None), 1)]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert!(open.is_empty());
+}
+
+#[tokio::test]
+async fn open_auctions_ignores_bid_events_between_the_lifecycle_events() {
+    let auction_id = Uuid::new_v4();
+    let bidder_id = Uuid::new_v4();
+    let created = created_event(auction_id, None);
+    let mut store = InMemoryEventStore::new();
+    store.seed([
+        StoredRow::new(&created, 1),
+        bid_row(auction_id, bidder_id, dec(5000), 2),
+        bid_row(auction_id, Uuid::new_v4(), dec(6000), 3),
+    ]);
+
+    let open = queries::open_auctions(&mut store).await.unwrap();
+
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].auction_id, auction_id);
+    // Bids do not influence the open-set fold at all.
+    assert_eq!(open[0].closure_time, created.closure_time);
+}
+
 fn provision_input(
     existing_user_id: Option<Uuid>,
     subject: &str,

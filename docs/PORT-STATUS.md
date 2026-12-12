@@ -51,6 +51,8 @@ checks `is_closed`), and no winner is computed for expiry.
 - Rust target: no equivalent exists; `backend-rs` has no background tasks at
   all so far. Needs a scheduler + expiry loop + startup reconcile, wired into
   the store dispatch path (`webshell/src/store.rs`).
+- Design: [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md) (draft —
+  includes the app bus groundwork that item 2 will ride on).
 
 - [ ] Port deadline scheduler (in-memory wakeup index, reschedule semantics)
 - [ ] Port worker loop (emit `AuctionClosed{Reason=Expired}`, retry re-arm)

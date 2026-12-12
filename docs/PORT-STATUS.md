@@ -121,7 +121,11 @@ to preserve the client contract, now replaced by the implemented types
 commented out in `flake.nix` because the playwright journey asserts live
 notifications via SSE. Re-enable after item 2.
 
-- [ ] Uncomment `integration` in `flake.nix`, verify `nix build -L .#tests.x86_64-linux.integration`
+- [x] Uncomment `integration` in `flake.nix`, verify `nix build -L .#tests.x86_64-linux.integration`
+      (verified; the first system-level run of the SSE + expiry stack — it
+      flushed out two backend bugs, fixed in the same PR: a store-lock
+      extraction panic on non-scalar dimensions and a prefix-stripped
+      `return_to` stamping 404s after login)
 
 ### 4. Small behavioral divergences
 
@@ -135,25 +139,25 @@ notifications via SSE. Re-enable after item 2.
 
 ### 5. Documentation debt
 
-- `docs/ARCHITECTURE.md` still describes the .NET backend as the operative
-  backend (tech table, module map, dotnet commands).
-- `agents.md` commands/rules still lead with `dotnet build` / `dotnet test`
-  and note the SSE port as "pending" while describing the frontend's
-  generated-client source correctly.
-- The fate of the `.NET` tree (`backend/`) is undecided: keep as reference
-  until items 1–2 are ported, then delete (or tag) it.
+- Resolved: docs carried .NET implementation details while the port ran.
+- The fate of the `.NET` tree (`backend/`), decided: it stays as a frozen
+  reference (it receives no new commits) until the port completes, then it
+  is deleted. Docs (`ARCHITECTURE.md`, `agents.md`, `README.md`) describe
+  the Rust system now and name `backend/` only as the historical source.
 
-- [ ] Rewrite `docs/ARCHITECTURE.md` for the Rust webshell
-- [ ] Update `agents.md` (commands, build/test rules, warning gate)
-- [ ] Decide and record the fate of `backend/` here
+- [x] Rewrite `docs/ARCHITECTURE.md` for the Rust webshell
+- [x] Update `agents.md` (commands, build/test rules, warning gate)
+- [x] Decide and record the fate of `backend/` here (see above)
 
 ### 6. Test-coverage gaps (risk, not features)
 
-- [ ] `backend-rs/wellspring-store-postgres` SQL path is untested (selector
-      compilation, lock keys, digest re-check, `COPY` insert). The .NET
-      equivalent is guarded by `DbEventStoreConcurrencyTests`. Needs a live
-      Postgres harness. Note the runtime requirement documented in the code:
-      the `string_agg(int8send(...))` bytea overload needs **PostgreSQL 18+**.
+- [ ] `backend-rs/wellspring-store-postgres` SQL path is untested at unit
+      level (selector compilation, lock keys, digest re-check, `COPY`
+      insert; the e2e journey exercises it end to end and the extraction
+      has its first unit tests). The .NET equivalent is guarded by
+      `DbEventStoreConcurrencyTests`. Needs a live Postgres harness. Note
+      the bytea `string_agg(int8send(...))` overload: present since the
+      PG13-era catalogs, confirmed live on 16.15, 17.12 and 18.7.
 - [ ] `backend-rs/webshell/src/store.rs` worker dispatcher is only exercised
       via dead-pool failure tests.
 

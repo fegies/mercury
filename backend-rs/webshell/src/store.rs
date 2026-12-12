@@ -3,9 +3,10 @@ use std::pin::Pin;
 
 use appcore::config::AuctionConfig;
 use appcore::evaluators::{AuctionDecision, InvariantViolation, evaluate_auction};
-use appcore::services::{AuctionService, AuctionSummary, UserService};
+use appcore::queries::{self, AuctionSummary};
 use appcore::state::{AuctionState, UserState};
 use deadpool_postgres::{Object, Pool};
+use futures_util::FutureExt;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 use wellspring::{Aggregate, Decision, EvalError};
@@ -20,9 +21,17 @@ use crate::error::WebshellError;
 
 type Job = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()>>> + Send>;
 
-type EvaluateEventReply<TD, TAgg> = oneshot::Sender<
-    Result<Result<<TD as Decision<TAgg>>::Output, <TD as Decision<TAgg>>::TErr>, EvalError>,
->;
+// The eval world's outcome shape: the decision's invariant result wrapped in
+// the infrastructure error `EvalError`. `TErr` is generic in `dispatch_eval`
+// because only the auction world pins it to `InvariantViolation`; user
+// provisioning carries its own decision error through the same wrapper.
+type EvalOutcome<T> = Result<Result<T, InvariantViolation>, EvalError>;
+
+// The query world's internal error: the same `Some(message)` shape every
+// query path maps today.
+fn internal(message: impl core::fmt::Display) -> WebshellError {
+    WebshellError::Internal(Some(message.to_string()))
+}
 
 #[derive(Clone)]
 pub struct StoreHandle {
@@ -53,290 +62,185 @@ impl StoreHandle {
         }
     }
 
-    pub async fn evaluate_auction<D>(
-        &self,
-        decision: D,
-    ) -> Result<Result<D::Output, InvariantViolation>, EvalError>
+    /// Runs one store operation on the worker thread with its own pooled
+    /// connection, mapped through the per-world error of the caller. The
+    /// job's future is deliberately !Send (it holds `&dyn` selector borrows)
+    /// and stays inside the worker's LocalSet; only the full outcome crosses
+    /// back through the reply channel, so `Err(())` merely means the worker
+    /// is gone and each world renders its own death error.
+    async fn dispatch<T, F, Fut, G>(&self, on_pool_error: G, body: F) -> Result<T, ()>
     where
-        D: AuctionDecision + Send + 'static,
-        D::Output: Send + 'static,
+        F: FnOnce(Object) -> Fut + Send + 'static, // Send binds the closure…
+        Fut: Future<Output = T>,                   // …not the future
+        G: Fn(String) -> T + Send + 'static,       // pool-open failure, per error world
+        T: Send + 'static,
     {
         let pool = self.pool.clone();
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Box::new(move || {
-                Box::pin(job_evaluate_auction(pool, decision, reply))
+                Box::pin(async move {
+                    let outcome = match pool.get().await {
+                        Ok(object) => body(object).await,
+                        Err(error) => on_pool_error(error.to_string()),
+                    };
+                    let _ = reply.send(outcome);
+                })
             }))
             .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> EvalError {
-            EvalError::StoreError("Db backend died".into())
-        }
+            .map_err(drop)?; // worker died
+        rx.await.map_err(drop)
     }
 
-    pub async fn evaluate_event<TD, TAgg>(
+    /// The worker-death rendering for both error worlds lives inside the
+    /// `.map` below: the transport `Err(())` becomes the world's outcome
+    /// `Err(_)` and the body's outcome (already shaped as a `Result`) is
+    /// handed through. A future-returning, non-awaiting composition — the
+    /// whole chain is plain plumbing.
+    fn dispatch_query<T, F, Fut>(
         &self,
-        decision: impl Into<TD> + Send + 'static,
-    ) -> Result<Result<TD::Output, TD::TErr>, EvalError>
+        body: F,
+    ) -> impl Future<Output = Result<T, WebshellError>> + '_
+    where
+        T: Send + 'static,
+        F: FnOnce(Object) -> Fut + Send + 'static,
+        // 'static because the bodies own the pooled connection outright; the
+        // explicit bound is what the `impl Future + '_` obligation above can
+        // prove against.
+        Fut: Future<Output = Result<T, WebshellError>> + 'static,
+    {
+        self.dispatch::<Result<T, WebshellError>, _, _, _>(|message| Err(internal(message)), body)
+            .map(|outcome| {
+                outcome
+                    .map_err(|_| internal("Db backend died"))
+                    .and_then(core::convert::identity)
+            })
+    }
+
+    fn dispatch_eval<T, TErr, F, Fut>(
+        &self,
+        body: F,
+    ) -> impl Future<Output = Result<Result<T, TErr>, EvalError>> + '_
+    where
+        T: Send + 'static,
+        TErr: Send + 'static,
+        F: FnOnce(Object) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Result<T, TErr>, EvalError>> + 'static,
+    {
+        // The pool-open failure keeps today's fixed message; the eval world
+        // discards the deadpool detail the query world surfaces.
+        self.dispatch::<Result<Result<T, TErr>, EvalError>, _, _, _>(
+            |_| Err(EvalError::StoreError("Could not get pg connection".into())),
+            body,
+        )
+        .map(|outcome| {
+            outcome
+                .map_err(|_| EvalError::StoreError("Db backend died".into()))
+                .and_then(core::convert::identity)
+        })
+    }
+
+    pub fn evaluate_auction<D>(
+        &self,
+        decision: D,
+    ) -> impl Future<Output = EvalOutcome<D::Output>> + '_
+    where
+        D: AuctionDecision + Send + 'static,
+        D::Output: Send + 'static,
+    {
+        self.dispatch_eval(move |mut object| async move {
+            evaluate_auction(decision, &mut PostgresStore::new(&mut **object)).await
+        })
+    }
+
+    pub fn evaluate_event<TD, TAgg>(
+        &self,
+        decision: TD,
+    ) -> impl Future<Output = Result<Result<TD::Output, TD::TErr>, EvalError>> + '_
     where
         TD: Decision<TAgg> + Send + 'static,
         TAgg: Aggregate + 'static,
         TD::Output: Send + 'static,
         TD::TErr: Send + 'static,
     {
-        let pool = self.pool.clone();
-        let (reply, rx) = oneshot::channel();
-
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_evaluate_event(pool, decision.into(), reply))
-            }))
-            .await
-            .map_err(|_| EvalError::StoreError("Db backend died".into()))?;
-
-        return rx
-            .await
-            .map_err(|_| EvalError::StoreError("Db backend died".into()))?;
+        self.dispatch_eval(move |mut object| async move {
+            wellspring::evaluate_event_async(decision, &mut PostgresStore::new(&mut **object)).await
+        })
     }
 
     /// The ids the listing shows: created auctions not in closures recorded
     /// before `closed_before` — all open auctions plus those closed within the
     /// recently-closed window. Compiled from the `ListingSelector`, so the
     /// store stays generic and the shell runs no unbounded event scans.
-    pub async fn listing_auction_ids(
+    pub fn listing_auction_ids(
         &self,
         closed_before: time::OffsetDateTime,
-    ) -> Result<Vec<Uuid>, WebshellError> {
-        let pool = self.pool.clone();
-        let auction_config = self.auction_config;
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_listing_auction_ids(
-                    pool,
-                    auction_config,
-                    closed_before,
-                    reply,
-                ))
-            }))
-            .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> WebshellError {
-            WebshellError::Internal(Some("Db backend died".to_owned()))
-        }
+    ) -> impl Future<Output = Result<Vec<Uuid>, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::listing_auction_ids(&mut PostgresStore::new(&mut **object), closed_before)
+                .await
+                .map_err(internal)
+        })
     }
 
-    pub async fn auction_summary(
+    pub fn auction_summary(
         &self,
         auction_id: Uuid,
         viewer_id: Option<Uuid>,
-    ) -> Result<Option<AuctionSummary>, WebshellError> {
-        let pool = self.pool.clone();
+    ) -> impl Future<Output = Result<Option<AuctionSummary>, WebshellError>> + '_ {
+        // `AuctionConfig` is `Copy`; the 'static closure owns a snapshot of
+        // the handle-held config instead of a borrow.
         let auction_config = self.auction_config;
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_auction_summary(
-                    pool,
-                    auction_config,
-                    auction_id,
-                    viewer_id,
-                    reply,
-                ))
-            }))
+        self.dispatch_query(move |mut object| async move {
+            queries::auction_summary(
+                &mut PostgresStore::new(&mut **object),
+                auction_config,
+                auction_id,
+                viewer_id,
+            )
             .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> WebshellError {
-            WebshellError::Internal(Some("Db backend died".to_owned()))
-        }
+            .map_err(internal)
+        })
     }
 
-    pub async fn auction_state(&self, auction_id: Uuid) -> Result<AuctionState, WebshellError> {
-        let pool = self.pool.clone();
-        let auction_config = self.auction_config;
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_auction_state(pool, auction_config, auction_id, reply))
-            }))
-            .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> WebshellError {
-            WebshellError::Internal(Some("Db backend died".to_owned()))
-        }
+    pub fn auction_state(
+        &self,
+        auction_id: Uuid,
+    ) -> impl Future<Output = Result<AuctionState, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::auction_state(&mut PostgresStore::new(&mut **object), auction_id)
+                .await
+                .map_err(internal)
+        })
     }
 
-    pub async fn user_by_id(&self, user_id: Uuid) -> Result<Option<UserState>, WebshellError> {
-        let pool = self.pool.clone();
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_user_by_id(pool, user_id, reply))
-            }))
-            .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> WebshellError {
-            WebshellError::Internal(Some("Db backend died".to_owned()))
-        }
+    pub fn user_state(
+        &self,
+        user_id: Uuid,
+    ) -> impl Future<Output = Result<Option<UserState>, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::user_state(&mut PostgresStore::new(&mut **object), user_id)
+                .await
+                .map_err(internal)
+        })
     }
 
-    pub async fn user_id_by_oid_identity(
+    pub fn user_id_by_oid_identity(
         &self,
         issuer: &str,
         subject: &str,
-    ) -> Result<Option<Uuid>, WebshellError> {
-        let pool = self.pool.clone();
+    ) -> impl Future<Output = Result<Option<Uuid>, WebshellError>> + '_ {
+        // The closure must own its captures, so the slices are copied in.
         let issuer = issuer.to_string();
         let subject = subject.to_string();
-        let (reply, rx) = oneshot::channel();
-        self.tx
-            .send(Box::new(move || {
-                Box::pin(job_user_id_by_oid_identity(pool, issuer, subject, reply))
-            }))
+        self.dispatch_query(move |mut object| async move {
+            queries::user_id_by_oid_identity(
+                &mut PostgresStore::new(&mut **object),
+                &issuer,
+                &subject,
+            )
             .await
-            .map_err(|_| backend_died())?;
-        return rx.await.map_err(|_| backend_died())?;
-
-        fn backend_died() -> WebshellError {
-            WebshellError::Internal(Some("Db backend died".to_owned()))
-        }
+            .map_err(internal)
+        })
     }
-}
-
-async fn open(pool: &Pool) -> Result<Object, WebshellError> {
-    pool.get()
-        .await
-        .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-}
-
-async fn job_evaluate_auction<D>(
-    pool: Pool,
-    decision: D,
-    reply: oneshot::Sender<Result<Result<D::Output, InvariantViolation>, EvalError>>,
-) where
-    D: AuctionDecision + Send + 'static,
-    D::Output: Send + 'static,
-{
-    let outcome = async {
-        let mut object = pool
-            .get()
-            .await
-            .map_err(|_| EvalError::StoreError("Could not get pg connection".into()))?;
-        evaluate_auction(decision, &mut PostgresStore::new(&mut **object)).await
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_evaluate_event<TD, TAgg>(pool: Pool, decision: TD, reply: EvaluateEventReply<TD, TAgg>)
-where
-    TD: Decision<TAgg> + Send + 'static,
-    TAgg: Aggregate + 'static,
-    TD::Output: Send + 'static,
-    TD::TErr: Send + 'static,
-{
-    let outcome = async {
-        let mut object = pool
-            .get()
-            .await
-            .map_err(|_| EvalError::StoreError("Could not get pg connection".into()))?;
-        wellspring::evaluate_event_async(decision, &mut PostgresStore::new(&mut **object)).await
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_listing_auction_ids(
-    pool: Pool,
-    auction_config: AuctionConfig,
-    closed_before: time::OffsetDateTime,
-    reply: oneshot::Sender<Result<Vec<Uuid>, WebshellError>>,
-) {
-    let outcome = async {
-        let mut object = open(&pool).await?;
-        AuctionService::new(&mut PostgresStore::new(&mut **object), auction_config)
-            .listing_auction_ids(closed_before)
-            .await
-            .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_auction_summary(
-    pool: Pool,
-    auction_config: AuctionConfig,
-    auction_id: Uuid,
-    viewer_id: Option<Uuid>,
-    reply: oneshot::Sender<Result<Option<AuctionSummary>, WebshellError>>,
-) {
-    let outcome = async {
-        let mut object = open(&pool).await?;
-        AuctionService::new(&mut PostgresStore::new(&mut **object), auction_config)
-            .get_auction_summary(auction_id, viewer_id)
-            .await
-            .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_auction_state(
-    pool: Pool,
-    auction_config: AuctionConfig,
-    auction_id: Uuid,
-    reply: oneshot::Sender<Result<AuctionState, WebshellError>>,
-) {
-    let outcome = async {
-        let mut object = open(&pool).await?;
-        AuctionService::new(&mut PostgresStore::new(&mut **object), auction_config)
-            .get_auction_state(auction_id)
-            .await
-            .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_user_by_id(
-    pool: Pool,
-    user_id: Uuid,
-    reply: oneshot::Sender<Result<Option<UserState>, WebshellError>>,
-) {
-    let outcome = async {
-        let mut object = open(&pool).await?;
-        UserService::new(&mut PostgresStore::new(&mut **object))
-            .get_user_by_id(user_id)
-            .await
-            .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-    }
-    .await;
-    let _ = reply.send(outcome);
-}
-
-async fn job_user_id_by_oid_identity(
-    pool: Pool,
-    issuer: String,
-    subject: String,
-    reply: oneshot::Sender<Result<Option<Uuid>, WebshellError>>,
-) {
-    let outcome = async {
-        let mut object = open(&pool).await?;
-        UserService::new(&mut PostgresStore::new(&mut **object))
-            .find_user_id_by_oid_identity(&issuer, &subject)
-            .await
-            .map_err(|error| WebshellError::Internal(Some(error.to_string())))
-    }
-    .await;
-    let _ = reply.send(outcome);
 }

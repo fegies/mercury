@@ -11,6 +11,7 @@ appcore = { workspace = true }
 wellspring = { workspace = true }
 wellspring-store-postgres = { workspace = true }
 async-trait = { workspace = true }
+futures-util = { workspace = true }
 axum = { workspace = true }
 deadpool-postgres = { workspace = true }
 openidconnect = { workspace = true }

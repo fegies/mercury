@@ -1,8 +1,8 @@
 pub mod config;
 pub mod evaluators;
 pub mod events;
+pub mod queries;
 pub mod selectors;
-pub mod services;
 pub mod state;
 
 pub use events::{
@@ -13,6 +13,7 @@ pub use events::{
     BID_PLACED, BidPlaced, DecodeError, DecodedEvent, USER_CREATED, USER_EVENT_TYPES,
     USER_ROLE_CHANGED, USER_UPDATED, UserCreated, UserRoleChanged, UserUpdated,
 };
+pub use queries::AuctionSummary;
 pub use selectors::{
     AuctionSelector, ClosedBeforeSelector, ListingSelector, OidIdentitySelector, UserSelector,
 };

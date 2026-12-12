@@ -1,8 +1,8 @@
 # Design: auction expiry (auto-close) port
 
-**Status: the event bus has landed (this document's bus/contract/D1–D2
-decisions); the scheduler, the expiry worker and the startup reconcile are
-still unimplemented.** Tracker reference: item 1 in
+**Status: implemented — bus, scheduler, worker and startup reconcile all
+landed; the short-closure e2e assertion (re-enabled integration suite) and
+the SSE bridge are the remaining follow-ups.** Tracker reference: item 1 in
 [`docs/PORT-STATUS.md`](PORT-STATUS.md). The app bus designed here is
 shared infrastructure: tracker item 2 (live events / SSE) builds on it,
 which is the rationale for porting the bus first.
@@ -191,8 +191,8 @@ pub struct DeadlineScheduler {
 impl DeadlineScheduler {
     pub fn schedule(&mut self, auction_id: Uuid, deadline: OffsetDateTime); // latest wins
     pub fn remove(&mut self, auction_id: Uuid);
-    pub fn due(&mut self, now: OffsetDateTime) -> Vec<Due>; // pops matured entries whose map deadline matches (skip stale)
-    pub fn next_wake(&self, now: OffsetDateTime) -> Option<Duration>; // 0 if a due is ready; capped at 24h
+    pub fn due(&mut self, now: OffsetDateTime) -> Vec<Due>; // pops matured entries whose map deadline matches (skip stale); holding a fired entry, like .NET's TryGetNextDue
+    pub fn next_wake(&self, now: OffsetDateTime) -> Option<Duration>; // 0 if a due is ready; derived from the map; capped at 24h
     pub fn len(&self) -> usize;
 }
 ```
@@ -203,7 +203,13 @@ timestamp still equals the map's current deadline; the timer wait never sits
 parked beyond the **24 h cap**, and every wake re-derives wall-clock from
 `OffsetDateTime::now_utc()`, so clock jumps resync at worst at the cap; an
 auction removed from the map never fires (its stale heap entries self-clear
-on pickup).
+on pickup). Two realized divergences, both strictly simplifying: `due` also
+*removes the fired entry from the map* (like .NET's `TryGetNextDue` —
+otherwise a dead deadline would leave `next_wake` stuck at zero and spin
+the loop), and `next_wake` reads the map only, no heap peek (a stale heap
+head costs .NET an extra zero-wake; the map can never over-sleep nor miss
+its earliest deadline because every live map entry has a matching heap
+entry).
 
 The two "lost-wakeup" channels are structurally bounded:
 1. a *schedule-change flag* lost by the driver costs nothing — the driver
@@ -315,7 +321,7 @@ accepted shape too).
 
 | What | Where | Shape |
 |---|---|---|
-| Scheduler: latest-wins, stale-skip, due ordering, 24 h cap, next_wake | `appcore/tests/scheduler.rs` | pure, explicit `now` — no timers |
+| Scheduler: latest-wins, stale-skip, due ordering, 24 h cap, next_wake | `appcore/tests/suites/scheduler.rs` | pure, explicit `now` — no timers |
 | Reconcile fold: open set over create/extend/close/cancel interplay (mirror of `queries.rs` fixture style incl. cross-auction isolation) | `appcore/tests/suites/queries.rs` (new cases) | `InMemoryEventStore` fixture events |
 | Outcome interpretation (commit / reject / re-arm) | `webshell/src/expiry.rs` `#[cfg(test)]` over a factored `interpret(...)` fn | no store needed |
 | Bus: fan-out to all subscribers, notify-when-no-subscribers, `Lagged` surfaced on over-cap readers, `Closed` is distinguishable | `webshell/src/bus.rs` `#[cfg(test)]` | tiny-cap channel, task-free |

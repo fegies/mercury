@@ -9,11 +9,6 @@ use crate::evaluators::bid_pricing;
 use crate::selectors::{AuctionSelector, ListingSelector, OidIdentitySelector, UserSelector};
 use crate::state::{AuctionState, ListingState, UserState};
 
-// Read-side queries over the event store: seed a fresh aggregate, replay the
-// single event context the selector reads, project the state. The old service
-// structs were `&mut`-borrowing wrappers constructed for exactly one call;
-// free functions express the same shape without the facade.
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuctionSummary {
     pub id: Uuid,

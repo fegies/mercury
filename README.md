@@ -27,9 +27,9 @@ browser ──▶ webshell :8080 ──┬──▶ SvelteKit frontend (SSR, sta
 
 | Piece     | Tech                                                              |
 | --------- | ----------------------------------------------------------------- |
-| Frontend  | SvelteKit 2 + Svelte 5, Tailwind 4, generated API client          |
-| Backend   | ASP.NET Core (.NET 10), Npgsql, DCB event sourcing                |
-| Database  | PostgreSQL (single `app_events` event table, auto-created)        |
+| Frontend  | SvelteKit 3 + Svelte 5, Tailwind 4, generated API client          |
+| Backend   | Rust webshell (axum + tokio-postgres), DCB event sourcing         |
+| Database  | PostgreSQL 18+ (single `app_events` event table, auto-created)    |
 | Container | Nix-built rootless OCI image: Rust webshell as the single entry point (API + static assets + reverse proxy) + SvelteKit SSR, tini as PID 1 |
 
 ## Quickstart (development)
@@ -37,28 +37,31 @@ browser ──▶ webshell :8080 ──┬──▶ SvelteKit frontend (SSR, sta
 You need [Nix](https://nixos.org/download) with flakes enabled.
 
 ```bash
-nix develop          # enter the dev shell (dotnet, node, postgres, …)
-devenv up            # start the dev PostgreSQL (database "mercury")
+nix develop          # enter the dev shell (rust toolchain, node, postgres, …)
+devenv up            # start the dev PostgreSQL (database "mercury", socket-only)
 ```
 
-The dev shell exports `ConnectionStrings__DefaultConnection`, pointing at
-the devenv PostgreSQL socket (trust auth as your OS user); the backend
-reads it from the environment — `appsettings.json` ships no credentials.
-Without the devenv shell, export the variable yourself: the backend reads
-the process environment only and does not load `.env` files.
+The dev shell exports the backend's dev defaults: `MERCURY_BIND_URL`
+(http://127.0.0.1:5023), `MERCURY_ENVIRONMENT`, and `MERCURY_DATABASE_URL`,
+pointing at the devenv PostgreSQL socket that exists only while `devenv up`
+runs. Without the devenv shell, export those three yourself.
 
-For sign-in, provide the OIDC settings the same way, as environment
-variables in your shell: `OidcConfig__AuthorityUrl`,
-`OidcConfig__ClientId`, `OidcConfig__ClientSecret`, and
-`OidcConfig__ProviderType` (`Zitadel`, `Entra` or `Generic` — an explicit
-choice, there is no default). The backend
-fails fast at startup if they are missing — never commit them.
+For sign-in, start the local mock identity provider and export the OIDC
+settings it expects by hand — there is no built-in default:
+
+```bash
+nix run .#oidc-provider-mock -- -H 127.0.0.1 -p 9400
+export MERCURY_OIDC_AUTHORITY_URL=http://127.0.0.1:9400
+export MERCURY_OIDC_CLIENT_ID=mercury
+export MERCURY_OIDC_CLIENT_SECRET=mercury
+export MERCURY_OIDC_PROVIDER_TYPE=generic
+```
 
 Then, in two terminals:
 
 ```bash
 # terminal 1 — backend on http://localhost:5023
-cd backend && dotnet run --project webshell
+cd backend-rs && cargo run -p webshell
 
 # terminal 2 — frontend on http://localhost:5173 (proxies /api to :5023)
 cd frontend && npm run dev
@@ -76,11 +79,11 @@ podman load -i ./result        # or: docker load -i ./result
 podman run -d --restart=on-failure --name mercury \
   -p 8080:8080 \
   -v mercury-images:/var/lib/mercury \
-  -e 'ConnectionStrings__DefaultConnection=Host=postgres;Port=5432;Database=mercury;Username=mercury;Password=secret' \
-  -e 'OidcConfig__AuthorityUrl=https://sso.example.org' \
-  -e 'OidcConfig__ClientId=mercury' \
-  -e 'OidcConfig__ClientSecret=secret' \
-  -e 'OidcConfig__ProviderType=Zitadel|Entra|Generic' \
+  -e 'MERCURY_DATABASE_URL=postgres://mercury:CHANGE_ME@postgres.internal:5432/mercury' \
+  -e 'MERCURY_OIDC_AUTHORITY_URL=https://sso.example.org' \
+  -e 'MERCURY_OIDC_CLIENT_ID=mercury' \
+  -e 'MERCURY_OIDC_CLIENT_SECRET=CHANGE_ME' \
+  -e 'MERCURY_OIDC_PROVIDER_TYPE=Zitadel|Entra|Generic' \
   mercury:0.0.1
 ```
 
@@ -90,7 +93,7 @@ terminated upstream (the container speaks plain HTTP on port 8080 and
 understands `X-Forwarded-*` once the terminator's address is listed in
 `MERCURY_TRUSTED_PROXIES`), uploaded images are persisted in the
 `/var/lib/mercury` volume, and the Postgres connection string is configured
-via `ConnectionStrings__DefaultConnection`.
+via `MERCURY_DATABASE_URL`.
 
 **→ The complete deployment guide is in [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).**
 
@@ -98,17 +101,17 @@ via `ConnectionStrings__DefaultConnection`.
 
 | Document                                        | Contents                                     |
 | ----------------------------------------------- | -------------------------------------------- |
-| [`docs/PORT-STATUS.md`](docs/PORT-STATUS.md)    | .NET → Rust rewrite tracker: ported vs pending |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)  | System architecture, routing, data model     |
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)      | Container deployment, env vars, volume, TLS  |
 | [`docs/bids.md`](docs/bids.md)                  | Bidding rules and semantics                  |
 | [`docs/events/`](docs/events/README.md)         | Event store and auction lifecycle internals  |
+| [`docs/PORT-STATUS.md`](docs/PORT-STATUS.md)    | .NET → Rust rewrite tracker: ported vs pending |
 | [`agents.md`](agents.md)                        | Contributor/agent guide (style, commands)    |
 
 ## Testing
 
 ```bash
-cd backend  && dotnet test                          # backend unit tests
+cd backend-rs && cargo test --workspace             # backend unit tests
 cd frontend && npm run test                         # frontend unit tests
 nix build .#tests.x86_64-linux.integration          # full e2e: browser, OIDC, bids, SSE
 nix build .#tests.x86_64-linux.container            # container smoke test (podman)

@@ -45,7 +45,7 @@ impl LockKeysBuilder {
                 hash: &mut Xxh3Default::new(),
                 keys: &mut self.inner,
             })
-            .expect("extraction cannot fail");
+            .expect("payload extraction produced an unexpected error");
     }
 
     pub fn push_conflicting_dimension(&mut self, key: &[u8]) {
@@ -284,20 +284,42 @@ impl<'a> DimDescender<'a> {
         self.hash.reset();
         self.hash.update(key);
         let key = self.hash.digest();
-        self.output.key_keys.push(key as i64);
         let key = key.to_le_bytes();
 
+        // The value is hashed before anything is pushed: a non-scalar value
+        // is not a dimension — the design doc defines a dimension as a
+        // top-level *scalar* property (events/dynamic-consistency-boundary.md)
+        // — so the pair contributes no lock keys and is skipped here without
+        // poisoning the key list. (`serialize_none` for instance reports
+        // `NotScalar`, so an `Option` dimension carries keys only when it is
+        // `Some`; a non-scalar property can match no selector constraint this
+        // app's clause language builds, and the read side derives its keys
+        // from the same extraction, so a skipped pair is skipped
+        // consistently on both sides.) The hash state is dirtied by the
+        // failed extraction and reset back to the builder's default — the
+        // map arms below apply the same reset (they are currently
+        // unreachable: `serialize_map` hands out `NopSerializer`, so a map
+        // value never descends here).
+        let value_hash = match {
+            self.hash.reset();
+            self.hash.update(&key);
+            value.serialize(ScalarHasher {
+                hash: &mut *self.hash,
+            })
+        } {
+            Ok(()) => self.hash.digest(),
+            Err(ExtractorErr::NotScalar) => {
+                self.hash.reset();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+
+        self.output.key_keys.push(u64::from_le_bytes(key) as i64);
+
         self.hash.reset();
         self.hash.update(&key);
-        value.serialize(ScalarHasher {
-            hash: &mut *self.hash,
-        })?;
-
-        let inner_hash = self.hash.digest();
-
-        self.hash.reset();
-        self.hash.update(&key);
-        self.hash.update(&inner_hash.to_le_bytes());
+        self.hash.update(&value_hash.to_le_bytes());
         self.output.kv_keys.push(self.hash.digest() as i64);
 
         Ok(())
@@ -371,11 +393,18 @@ impl SerializeMap for DimDescender<'_> {
             return Ok(());
         };
 
-        self.hash.reset();
-        self.hash.update(&key_hash.to_le_bytes());
-        value.serialize(ScalarHasher {
+        // Same skip rule as the struct-field arm: a non-scalar value is not
+        // a dimension, so the pair contributes no keys.
+        match value.serialize(ScalarHasher {
             hash: &mut self.hash,
-        })?;
+        }) {
+            Ok(()) => {}
+            Err(ExtractorErr::NotScalar) => {
+                self.hash.reset();
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
         let inner_hash = self.hash.digest();
 
         self.hash.reset();
@@ -578,5 +607,169 @@ impl<'a> serde::ser::Serializer for ScalarHasher<'a> {
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
         Err(ExtractorErr::NotScalar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Serialize;
+
+    const USER_ID: i32 = 42;
+
+    fn lock_keys(event: &impl serde::Serialize) -> LockKeys {
+        let mut builder = LockKeysBuilder::default();
+        builder.append_dimension(event);
+        builder.finish()
+    }
+
+    #[derive(Serialize)]
+    struct Plain {
+        #[serde(rename = "userId")]
+        user_id: i32,
+        #[serde(rename = "name")]
+        name: String,
+    }
+
+    // The shape the app's events commit: derived payloads where `None`
+    // serializes as a JSON-null field, mirroring the provisioning events.
+    #[derive(Serialize)]
+    struct Optional {
+        #[serde(rename = "userId")]
+        user_id: i32,
+        #[serde(rename = "name")]
+        name: Option<String>,
+        #[serde(rename = "profilePictureUrl")]
+        profile_picture_url: Option<String>,
+        #[serde(rename = "role")]
+        role: Option<String>,
+    }
+
+    // The vectors the app's events carry: image payloads are nested structs
+    // inside a sequence.
+    #[derive(Serialize)]
+    struct WithImages {
+        #[serde(rename = "auctionId")]
+        auction_id: i32,
+        #[serde(rename = "images")]
+        images: Vec<String>,
+    }
+
+    #[test]
+    fn an_option_value_locks_the_same_keys_as_its_plain_form() {
+        let plain = lock_keys(&Plain {
+            user_id: USER_ID,
+            name: "Bidder".into(),
+        });
+        let optional = lock_keys(&Optional {
+            user_id: USER_ID,
+            name: Some("Bidder".into()),
+            profile_picture_url: None,
+            role: None,
+        });
+
+        assert_eq!(plain.key_keys, optional.key_keys);
+        assert_eq!(plain.kv_keys, optional.kv_keys);
+    }
+
+    #[derive(Serialize)]
+    struct OnlyUser {
+        #[serde(rename = "userId")]
+        user_id: i32,
+    }
+
+    #[test]
+    fn a_none_value_is_not_a_dimension() {
+        let with_value = lock_keys(&Optional {
+            user_id: USER_ID,
+            name: Some("Bidder".into()),
+            profile_picture_url: Some("p".into()),
+            role: Some("Admin".into()),
+        });
+        let with_none = lock_keys(&Optional {
+            user_id: USER_ID,
+            name: None,
+            profile_picture_url: None,
+            role: None,
+        });
+
+        // A `None` field serializes as a JSON null, which is not a scalar
+        // dimension: neither the shared field key nor the (field, value)
+        // pair locks, while every `Some` sibling stays keyed.
+        assert_eq!(with_value.key_keys.len(), 4);
+        assert_eq!(with_value.kv_keys.len(), 4);
+        // What remains is exactly the scalar sibling's dimension.
+        let only_user = lock_keys(&OnlyUser { user_id: USER_ID });
+        assert_eq!(with_none.key_keys, only_user.key_keys);
+        assert_eq!(with_none.kv_keys, only_user.kv_keys);
+    }
+
+    #[test]
+    fn a_sequence_value_is_not_a_dimension() {
+        let keys = lock_keys(&WithImages {
+            auction_id: USER_ID,
+            images: vec!["a".into(), "b".into()],
+        });
+
+        // Only the auction id is a dimension: the image list locks nothing,
+        // whether populated or empty.
+        assert_eq!(keys.key_keys.len(), 1);
+        assert_eq!(keys.kv_keys.len(), 1);
+
+        let empty = lock_keys(&WithImages {
+            auction_id: USER_ID,
+            images: Vec::new(),
+        });
+        assert_eq!(empty.key_keys, keys.key_keys);
+        assert_eq!(empty.kv_keys, keys.kv_keys);
+    }
+
+    #[test]
+    fn finish_sorts_and_dedups_the_keys() {
+        let mut builder = LockKeysBuilder::default();
+        builder.append_dimension(&Plain {
+            user_id: USER_ID,
+            name: "Bidder".into(),
+        });
+        // A second append of the same event hashes to the same entries.
+        builder.append_dimension(&Plain {
+            user_id: USER_ID,
+            name: "Bidder".into(),
+        });
+        let keys = builder.finish();
+
+        assert_eq!(keys.key_keys.len(), 2);
+        assert_eq!(keys.kv_keys.len(), 2);
+        let mut sorted_key_keys = keys.key_keys.clone();
+        sorted_key_keys.sort_unstable();
+        assert_eq!(keys.key_keys, sorted_key_keys);
+        let mut sorted_kv_keys = keys.kv_keys.clone();
+        sorted_kv_keys.sort_unstable();
+        assert_eq!(keys.kv_keys, sorted_kv_keys);
+    }
+
+    #[test]
+    fn different_values_of_one_field_do_not_share_a_pair_key() {
+        let first = lock_keys(&Plain {
+            user_id: USER_ID,
+            name: "Bidder".into(),
+        });
+        let second = lock_keys(&Plain {
+            user_id: USER_ID,
+            name: "Admin".into(),
+        });
+
+        // The field key is shared; the pair key differs, so commits on the
+        // same field with different values do not serialize on the pair.
+        // Only the second scalar's pair (the equal user id here) is common.
+        assert_eq!(first.key_keys, second.key_keys);
+        assert_eq!(
+            first
+                .kv_keys
+                .iter()
+                .filter(|key| second.kv_keys.contains(key))
+                .count(),
+            1
+        );
     }
 }

@@ -2,17 +2,17 @@
 
 ## Project Overview
 
-Self-hosted auction platform for organization-internal auctions. SvelteKit frontend + ASP.NET Core backend + PostgreSQL.
+Self-hosted auction platform for organization-internal auctions. SvelteKit frontend + Rust webshell backend (`backend-rs/`) + PostgreSQL. The frozen ASP.NET Core tree (`backend/`) is historical reference only — name it, if at all, as the archive the Rust port came from; it is not operative and is slated for deletion once the port completes.
 
 **Read `docs/ARCHITECTURE.md` first** for detailed architecture, routing, and data model.
 
 ## Important Rules
 
 - **Branch, commit, PR.** Create a feature branch, commit changes, push the branch directly to upstream `fegies/projectMercury`, and open a PR there (`main` base). Always sync from upstream first: `git fetch upstream && git merge upstream/main`.
-- **No warnings before you are done.** `dotnet build` and `dotnet test` must produce zero warnings. Frontend `npm run check` must produce zero new errors. Fix or suppress all warnings before considering work complete.
+- **No warnings before you are done.** `cargo build` and `cargo test --workspace` (in `backend-rs/`) must produce zero warnings. Frontend `npm run check` must produce zero new errors. Fix or suppress all warnings before considering work complete.
 - **Frontend tests must be clean for all PRs.** Run `npm run test` (Vitest) in `frontend/` — all tests must pass. New UI/server-side logic should come with tests where practical (pure helpers in `src/lib/*.test.ts`, SvelteKit form-action/loader tests in `tests/`, never inside `src/routes/` since SvelteKit reserves `+`-prefixed files there).
-- **Controllers stay slim.** Never construct handlers, event stores, or services manually inside controllers — register them with DI and inject them via the constructor (prefer the two-parameter `AddScoped<Interface, ImplementingType>()` variant). A controller should only parse the request, call injected collaborators, and map results/errors.
-- **Configuration is structured and typed.** Never read arbitrary string keys from `IConfiguration` at runtime. All configuration must be bound to a typed config object at startup (via `builder.Configuration.Bind(config)` on `BackendConfig`) and injected through DI. `BackendConfig` aggregates typed sections (`OidcConfig`, `AuctionConfig`); each section is its own `*ConfigurationValue` class. Provider-specific settings must live in a dedicated config class, not be scraped ad-hoc from config.
+- **Handlers stay slim.** Never open pool connections or build stores/evaluators manually inside handlers — route work through `StoreHandle` (`backend-rs/webshell/src/store.rs`); a handler should only parse the request, call the store, and map results/errors.
+- **Configuration is structured and typed.** Never read arbitrary environment variables at runtime. Everything goes through `AppConfig::from_env()` at startup (`backend-rs/webshell/src/config.rs`), which validates the `MERCURY_*` surface and fails fast naming a missing variable; handlers read from `AppState`.
 
 ## Commands
 
@@ -30,12 +30,13 @@ npm run coverage     # Vitest with coverage report
 npm run openapi-ts   # Regenerate API client from backend OpenAPI spec
 ```
 
-### Backend (`backend/`)
+### Backend (Rust, `backend-rs/`)
 
 ```bash
-dotnet build                              # Build solution
-dotnet run --project webshell             # Run backend (port 5023)
-dotnet test                               # Run all tests
+cargo build                               # Build workspace
+cargo run -p webshell                     # Run backend (reads the MERCURY_* env vars, docs/DEPLOYMENT.md)
+cargo test --workspace                    # Run all tests
+cargo run -p webshell --bin openapi       # Regenerate the OpenAPI spec (backend/webshell/openapi/webshell_backend.json)
 ```
 
 ### Nix system tests (`tests/`)
@@ -48,13 +49,13 @@ nix build -L .#tests.<system>.container     # OCI container smoke test (NixOS VM
 nix build -L .#tests.<system>.integration   # Full browser e2e journey (Playwright inside a NixOS VM)
 ```
 
-The integration test is temporarily disabled in `flake.nix`: the Rust webshell
-does not implement the `/api/events/stream` SSE endpoint yet (port of
-`backend/webshell/Controllers/LiveController.cs` pending), and the e2e
-asserts live notifications delivered over it. Re-enable the `integration`
-attribute in `flake.nix` once live events are ported — the definition and the
-Playwright script (`tests/integration.nix`, `tests/integration_test.py`) are
-kept up to date in the meantime.
+The full browser e2e journey runs via
+`nix build -L .#tests.<system>.integration`: Playwright inside a NixOS VM,
+driving the OIDC mock, bids, and live notifications delivered over the SSE
+stream (`GET /api/events/stream`, which landed with the live-events port).
+The e2e asserts those push notifications end to end. The attribute lives in
+`flake.nix` — if it is not currently enabled there, restore it per
+`docs/PORT-STATUS.md` item 3 before relying on this command.
 
 ### Dev Environment
 
@@ -91,14 +92,13 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 - **Components:** `.svelte` files in `src/lib/components/{admin,common}/`
 - **File naming:** `snake_case.svelte` for components (existing convention)
 
-### Backend (C#)
+### Backend (Rust, `backend-rs/`)
 
-- **Primary constructors** for DI (C# 12+ pattern used throughout)
-- **File-scoped namespaces:** `namespace backend.Controllers;`
-- **Required properties:** `public required string Name { get; set; }`
-- **Nullable:** Enabled globally
-- **.NET 10** target framework
-- **Favor concrete return types over `IActionResult`:** For endpoints that return a body, the action returns the concrete type (e.g. `Task<AuctionSummary>`) and errors are expressed by throwing exceptions — `InvariantViolation` (→ 400) and `WebStatusException` subclasses (`BadRequestException`, `NotFoundException`, `ForbidException`) are handled by the request-pipeline middleware in `Program.cs`, so controllers need no try/catch around handlers. For no-body responses (`NoContent`), `ActionResult`/`ActionResult<T>` is fine as long as the `[ProducesResponseType(...)]` annotation is present. Always annotate actions with `[ProducesResponseType]` so the OpenAPI spec reflects the concrete schemas and status codes.
+- **Workspace lints:** Rust 2024 edition, `unsafe_code = "forbid"`; meets the zero-warnings build gate above
+- **Handlers stay slim:** endpoints take `State<AppState>`, call one or two `StoreHandle` methods, and map results/errors — pool connections and `PostgresStore` are never touched in handler code
+- **Errors:** return `Result<_, WebshellError>` (`backend-rs/webshell/src/error.rs`); store/eval faults map through its `From` impls, internal faults log and answer an empty 500 (details must never leak into responses)
+- **DTOs (`utoipa` schemas):** serde camelCase mirroring the published OpenAPI contract; decimals on the wire are JSON numbers (`rust_decimal` serde float helpers). No doc comments on schema types — `utoipa` renders them as schema descriptions the published spec does not carry
+- **No DI container:** evaluators/decisions are plain values implementing `AuctionDecision`/`Decision`, dispatched as arguments to `StoreHandle::evaluate_*`; provisioners behave the same
 
 ### General
 
@@ -112,34 +112,34 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 ### Auth
 
 - **Frontend SSR:** `locals.authorize('User')` or `locals.authorize('Admin')` in `+page.server.ts` / `+layout.server.ts`
-- **Backend:** ASP.NET auth with cookie + OIDC. Claims: `local_userid`, `mercury.role`
-- **Admin check:** `mercury.role == "Admin"` claim (set during provider-specific provisioning: Zitadel from its roles claim, Entra/generic from a `roles` claim containing `role.admin`)
-- **Entra ID provider:** selects `EntraUserProvisioner`, which delegates role mapping to `GenericUserProvisioner` (Admin when the `roles` claim contains the `role.admin` app role value — the app registration defines that app role and it is assigned to admins under the Enterprise Application). Profile photo is fetched from Microsoft Graph (`/me/photo/$value`) on login using the OIDC access token — the Entra app registration must pre-authorize the Graph `User.Read` scope so the token is valid for Graph.
+- **Backend:** OIDC (openidconnect crate) + signed session cookie (`session.rs`: HttpOnly, SameSite=Lax, Secure outside development; absolute 12 h expiry, no sliding). Session keys: `local_userid`, `roles`
+- **Admin check:** the session `roles` array contains `"Admin"` (stamped by the provider-specific provisioner at login: Zitadel from its project-roles claim, Entra/generic from a `roles` claim containing `role.admin`)
+- **Entra ID provider:** `EntraUserProvisioner` (`backend-rs/webshell/src/provisioning.rs`) delegates role mapping to `GenericUserProvisioner` (Admin when the `roles` claim contains the `role.admin` app role value — the app registration defines that app role and it is assigned to admins under the Enterprise Application), then fetches the profile photo from Microsoft Graph (`/me/photo/$value`) on login using the OIDC access token — the Entra app registration must pre-authorize the Graph `User.Read` scope so the token is valid for Graph. The photo is stored locally (`image_storage.rs`) and `profile_picture_url` points at `/api/profilepictures/{id}`
+- **Rate limiting:** per-user fixed window, 600 requests / 60 s (`rate_limit.rs`); anonymous requests and static/proxied paths bypass it
 
 ### API Client
 
 - **All API calls MUST use the generated client.** Never call the backend with raw `fetch`/`event.fetch`/`createClient` directly — always go through `build_client(event)` and one of the `BackendClient` methods (e.g. `client.getApiAuctions`). The only exceptions are the OIDC login/logout flow (`/api/login`, `/api/logout`), which are browser redirects, not data API calls.
 - Auto-generated from OpenAPI spec via `@hey-api/openapi-ts`
-- Source: `backend/webshell/openapi/webshell_backend.json` (regenerated on `dotnet build`) → output: `frontend/src/lib/client/`
-- After backend controller changes: rebuild the backend (`dotnet clean && dotnet build` forces spec regeneration), then run `npm run openapi-ts` in frontend
+- Source: `backend/webshell/openapi/webshell_backend.json` (written by the Rust generator; the .NET-era directory just hosts the shared path) → output: `frontend/src/lib/client/`
+- After endpoint changes in `backend-rs/webshell` (DTOs, routes, status codes): run `cargo run -p webshell --bin openapi` from `backend-rs/`, then run `npm run openapi-ts` in frontend
 - Client factory: `build_client(event)` in `src/lib/api.ts` — it resolves the backend URL (`MERCURY_BACKEND_URL`, falling back to the public origin) and attaches the request's cookie header automatically; never set those up manually
-- **No duplicate frontend types.** Use the generated `AuctionSummary`/request types from `src/lib/client/types.gen.ts` directly (re-exported via `src/lib/types/auction.ts` if convenient). To keep generated types "nice" (required vs optional fields), mark always-present C# record properties as `required` so the OpenAPI `required` array is populated.
+- **No duplicate frontend types.** Use the generated `AuctionSummary`/request types from `src/lib/client/types.gen.ts` directly (re-exported via `src/lib/types/auction.ts` if convenient). To keep generated types "nice" (required vs optional fields), mark always-present webshell DTO fields with `#[schema(required)]` (`utoipa`) so the OpenAPI `required` array is populated.
 - Auction creation (`CreateAuction`) takes a JSON `CreateAuctionRequest` without images; upload images afterwards via `UploadImages` (`postApiAuctionsByIdImages`), which is `multipart/form-data` — array-of-file bodies must use the generated `Files` property name.
 
 ### Database
 
-- **PostgreSQL** via raw Npgsql (`NpgsqlDataSource`); no ORM
-- **Event sourcing** for auctions and users (single `app_events` table); table is ensured at startup (`EventStoreSchema.EnsureCreatedAsync`)
+- **PostgreSQL** via tokio-postgres + deadpool-postgres; no ORM
+- **Event sourcing** for auctions and users (single `app_events` table); table is ensured at startup (`wellspring_store_postgres::create_schema`); the store's SQL runs on any PostgreSQL with the bytea `string_agg` overload (verified on 16, 17 and 18) — deployment standardizes on 18
 - Database: PostgreSQL, named `mercury`
 
 ### Event Sourcing
 
-- `StoredEvent` base class with global `SequenceId`
-- `OperationHandler.cs` provides the DCB query language and orchestrator: `EventSelector`/`ConsistencyBoundary`, `IDecisionFunction`, `IncomingEventHandler` with retry logic
-- `EventStore.cs` holds the contracts: `EventContext`, `IEventReader`, `IEventStore`, `ConcurrencyConflictException`; `DbEventStore.cs` is the PostgreSQL-backed implementation (advisory locks, SHA1 lock keys)
-- User provisioning is event-sourced: `UserCreated` links an OIDC identity `(oidIss, oidSub)` to a `UserId`; `UserUpdated`/`UserRoleChanged` are keyed on `userId` alone so a user can hold multiple linked IdP identities. Roles are IdP-managed, the `mercury.role` claim is stamped from the live IdP claim at login
-- Handlers and evaluators are registered in DI (`StartupExtension.RegisterAppcoreServices`) and injected into controllers — never constructed manually
-- Commits run under READ COMMITTED with advisory locks derived from payload dimensions; `IncomingEventHandler` retries on `ConcurrencyConflictException` (sequential consistency by retry)
+- Single `app_events` table with a global `sequence_id`; payloads are camelCase JSON strings in the `payload` jsonb column
+- `wellspring` (`backend-rs/wellspring/`) is the DCB engine: `Event`/`Aggregate`/`EventSelector`/`Decision` traits and the evaluate loop (gather → decide → conditional append, bounded retries). `wellspring-store-postgres` (`backend-rs/wellspring-store-postgres/`) is the store: advisory locks derived from the selected payloads, a server-side SHA-256 set-digest + head recheck before insert, binary `COPY`
+- User provisioning is event-sourced: `UserCreated` links an OIDC identity `(oidIss, oidSub)` to a `UserId`; `UserUpdated`/`UserRoleChanged` are keyed on `userId` alone so a user can hold multiple linked IdP identities. Roles are IdP-managed, the session `roles` array is stamped from the live IdP claim at login
+- No DI container: evaluators are plain values and are dispatched through `StoreHandle::evaluate_*` (`backend-rs/webshell/src/store.rs`) — never constructed manually inside handlers
+- Appends conflict when the compiled consistency boundary changed (sequential consistency by retry; up to 10 commit attempts / 10 selector expansions)
 - **Scope event-store reads; don't fold event history wide.** A read over unrestricted event history almost always has a more targeted formulation: narrow the event types to those that answer the question and let dimension clauses do the elimination — e.g. `NotIn` over a linked sub-select (`ListingSelector` for the recently-closed listing window; `AuctionLifecycleSelector` reads create/extend events only for never-closed auctions when reconciling expiry). A full-history fold is for migrations, not request or background paths.
 - Full scheme: `docs/events/dynamic-consistency-boundary.md`
 
@@ -151,16 +151,21 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 | Svelte components | `frontend/src/lib/components/` |
 | Generated API client | `frontend/src/lib/client/` |
 | Domain types | `frontend/src/lib/types/` |
-| Backend controllers | `backend/webshell/Controllers/` |
-| Backend services | `backend/webshell/Services/impl/` |
-| Domain events | `backend/appcore/Entities/Events/` |
-| Event sourcing infra | `backend/appcore/Infra/` |
-| Tests | `backend/appcore.Tests/` |
-| Config model | `backend/webshell/Configuration/` |
-| Auth/authorization | `backend/webshell/Auth/` |
+| Endpoints | `backend-rs/webshell/src/{auctions,userinfo,oidc}.rs` |
+| Domain events | `backend-rs/appcore/src/events.rs` |
+| Evaluators / aggregate folds | `backend-rs/appcore/src/{evaluators,state}.rs` |
+| Read models / selectors | `backend-rs/appcore/src/{queries,selectors}.rs` |
+| DCB engine | `backend-rs/wellspring/src/` |
+| Postgres event store | `backend-rs/wellspring-store-postgres/src/` |
+| Auth/session/rate limit | `backend-rs/webshell/src/{auth,session,rate_limit}.rs` |
+| Store dispatch | `backend-rs/webshell/src/store.rs` |
+| Expiry worker / deadline scheduler | `backend-rs/webshell/src/expiry.rs`, `backend-rs/appcore/src/scheduler.rs` |
+| Live events (bus/bridge/hub/SSE) | `backend-rs/webshell/src/{bus,live}.rs` |
+| Config model | `backend-rs/webshell/src/config.rs` |
+| Tests | `backend-rs/appcore/tests/`, `#[cfg(test)]` modules per crate |
 | Nix packaging | `nix/` |
 
 ## Notes
 
 - The frontend is stateless: no database access and no server-side session state — pages/actions only proxy the backend API for SSR
-- **OpenAPI spec generation:** `dotnet build` generates `webshell/openapi/webshell_backend.json` but may skip regeneration on incremental builds. Run `dotnet clean && dotnet build` to force it. Fallback: start the server and curl `/openapi/backend.json`.
+- **OpenAPI spec generation:** `cargo run -p webshell --bin openapi` (run inside `backend-rs/`) writes `backend/webshell/openapi/webshell_backend.json` — the path the frontend's `npm run openapi-ts` reads. The `backend/webshell` directory is .NET-era, but this file is the operative shared contract. An explicit path argument writes the spec elsewhere (handy for inspecting a diff locally). The webshell serves no spec endpoint.

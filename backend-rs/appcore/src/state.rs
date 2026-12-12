@@ -218,43 +218,30 @@ impl Aggregate for ListingState {
     }
 }
 
-/// The expiry reconcile's read model: one `AuctionState` per open auction,
-/// folded from the closure event types the `AuctionLifecycleSelector` reads.
-/// A closure event evicts its entry, so the map is bounded by the open set
-/// instead of scaling with every auction ever created; nothing committed can
-/// produce a closure-lane event past closure, so eviction is exact. Entries
-/// self-init on their first event; malformed or unrelated replay events are
-/// ignored defensively like `ListingState`.
-#[derive(Debug, Clone, PartialEq)]
+/// The expiry reconcile's read model: the current deadline per still-open
+/// auction. The selector passes only the create/extend events of auctions
+/// with no recorded closure, so the fold never sees closed history and the
+/// map is bounded by the open set; the later of the two events wins (replay
+/// is in sequence order). Malformed or unrelated replay events are ignored
+/// defensively like `ListingState`.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct CatalogState {
-    auctions: HashMap<Uuid, AuctionState>,
+    open_auctions: HashMap<Uuid, OffsetDateTime>,
 }
 
 impl CatalogState {
-    pub fn empty() -> Self {
-        Self {
-            auctions: HashMap::new(),
-        }
-    }
-
-    /// The auctions to re-arm: created (a non-nil id), and still open — the
-    /// fold evicts closed and cancelled entries.
-    pub fn open(&self) -> impl Iterator<Item = &AuctionState> {
-        self.auctions
-            .values()
-            .filter(|state| state.auction_id != Uuid::nil())
-    }
-
-    fn state_of(&mut self, auction_id: Uuid) -> &mut AuctionState {
-        self.auctions
-            .entry(auction_id)
-            .or_insert_with(AuctionState::seed)
+    /// The auctions to re-arm: id and deadline, a non-nil id (nil can only
+    /// arrive from a malformed replay and cannot be armed).
+    pub fn open(&self) -> impl Iterator<Item = (&Uuid, &OffsetDateTime)> {
+        self.open_auctions
+            .iter()
+            .filter(|(auction_id, _)| **auction_id != Uuid::nil())
     }
 }
 
 impl Aggregate for CatalogState {
     fn seed() -> Self {
-        Self::empty()
+        Self::default()
     }
 
     fn include_event<'de, D: serde::Deserializer<'de>>(
@@ -268,18 +255,12 @@ impl Aggregate for CatalogState {
     {
         match events::decode_deserializer(event_type, event_payload)? {
             DecodedEvent::AuctionCreated(event) => {
-                self.state_of(event.auction_id).incorporate_created(&event);
+                self.open_auctions
+                    .insert(event.auction_id, event.closure_time);
             }
             DecodedEvent::AuctionCloseExtended(event) => {
-                self.state_of(event.auction_id).closure_time = event.new_closure_time;
-            }
-            // Closure evicts: the open set is what reconcile must re-arm, and
-            // the fold's memory must not scale with the total auction count.
-            DecodedEvent::AuctionClosed(event) => {
-                self.auctions.remove(&event.auction_id);
-            }
-            DecodedEvent::AuctionCancelled(event) => {
-                self.auctions.remove(&event.auction_id);
+                self.open_auctions
+                    .insert(event.auction_id, event.new_closure_time);
             }
             _ => {}
         }

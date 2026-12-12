@@ -3,8 +3,8 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::events::{
-    AUCTION_CLOSED, AUCTION_CLOSURE_EVENT_TYPES, AUCTION_CREATED, AUCTION_EVENT_TYPES,
-    USER_CREATED, USER_EVENT_TYPES,
+    AUCTION_CANCELLED, AUCTION_CLOSE_EXTENDED, AUCTION_CLOSED, AUCTION_CLOSURE_EVENT_TYPES,
+    AUCTION_CREATED, AUCTION_EVENT_TYPES, USER_CREATED, USER_EVENT_TYPES,
 };
 
 #[derive(Clone, Serialize)]
@@ -193,11 +193,51 @@ impl wellspring::EventSelector for ListingSelector {
     }
 }
 
-/// The expiry reconcile's scope: the closure event types across every
-/// auction. It reads and never commits, so no dimension clauses — the
-/// advisory-lock/digest machinery is irrelevant.
+/// The closure half of the expiry read window: every recorded close and
+/// cancel, without a time bound — the `NotIn` set of
+/// `AuctionLifecycleSelector`.
 #[derive(Clone, Copy, Debug)]
-pub struct AuctionLifecycleSelector;
+struct AuctionClosuresSelector;
+
+impl wellspring::EventSelector for AuctionClosuresSelector {
+    fn read<'s>(
+        &'s self,
+        action: &mut dyn FnMut(
+            &'s [&'s str],
+            &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
+        ),
+    ) {
+        action(
+            &[AUCTION_CLOSED, AUCTION_CANCELLED],
+            &mut core::iter::empty(),
+        );
+    }
+}
+
+/// The expiry reconcile's scope: the create and extend events of auctions
+/// with no recorded closure — "still open" expressed in the store's query
+/// language, in the `NotIn`-over-a-sub-select shape the listing scope
+/// established. It reads and never commits, so the advisory-lock/digest
+/// machinery is irrelevant rather than bypassed. The closures selector is
+/// a field because clause items may only borrow `'s`-lived data.
+#[derive(Clone, Copy, Debug)]
+pub struct AuctionLifecycleSelector {
+    closures: AuctionClosuresSelector,
+}
+
+impl AuctionLifecycleSelector {
+    pub fn new() -> Self {
+        Self {
+            closures: AuctionClosuresSelector,
+        }
+    }
+}
+
+impl Default for AuctionLifecycleSelector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl wellspring::EventSelector for AuctionLifecycleSelector {
     fn read<'s>(
@@ -207,6 +247,11 @@ impl wellspring::EventSelector for AuctionLifecycleSelector {
             &mut dyn Iterator<Item = wellspring::DimensionQueryClause<'s>>,
         ),
     ) {
-        action(AUCTION_CLOSURE_EVENT_TYPES, &mut core::iter::empty());
+        let clause = wellspring::DimensionQueryClause::NotIn {
+            linking_dimension: "auctionId",
+            subset: &self.closures,
+        };
+        let mut clauses = core::iter::once(clause);
+        action(&[AUCTION_CREATED, AUCTION_CLOSE_EXTENDED], &mut clauses);
     }
 }

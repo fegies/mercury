@@ -376,7 +376,10 @@ impl CloseAuction {
 
 impl AuctionDecision for CloseAuction {
     type TEvent = AuctionClosed;
-    type Output = ();
+    /// The committed `AuctionClosed` event itself — post-commit emitters
+    /// (the HTTP handler, the expiry worker) notify about exactly this and
+    /// cannot drift from what the store received.
+    type Output = AuctionClosed;
 
     fn input_auction_id(&self) -> Uuid {
         self.input.auction_id
@@ -394,17 +397,16 @@ impl AuctionDecision for CloseAuction {
             return DecisionResult::Reject(InvariantViolation("Auction is already closed.".into()));
         }
 
-        let (highest_bidder_id, current_price) = bid_pricing(&state, self.config.min_bid_increment);
-
+        let (winner_user_id, current_price) = bid_pricing(&state, self.config.min_bid_increment);
         let event = AuctionClosed {
             auction_id: self.input.auction_id,
             reason: self.input.reason,
-            winner_user_id: highest_bidder_id,
-            winning_price: highest_bidder_id.map(|_| current_price),
+            winner_user_id,
+            winning_price: winner_user_id.map(|_| current_price),
         };
 
         DecisionResult::Accept {
-            output: (),
+            output: event.clone(),
             events: [event],
         }
     }

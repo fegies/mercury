@@ -39,11 +39,16 @@ fn close_open_auction_returns_true() {
     let base_event = auction_created(auction_id);
     let evaluator = evaluator_for(auction_id);
 
-    let DecisionResult::Accept { .. } =
+    let DecisionResult::Accept { output, .. } =
         evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
     else {
         panic!("expected accept");
     };
+
+    assert_eq!(output.winner_user_id, None);
+    assert_eq!(output.winning_price, None);
+    assert_eq!(output.reason, AuctionCloseReason::Manual);
+    assert_eq!(output.auction_id, auction_id);
 }
 
 #[test]
@@ -116,7 +121,7 @@ fn close_with_bids_records_winner_and_winning_price() {
     let base_event = auction_created(auction_id);
     let evaluator = evaluator_for(auction_id);
 
-    let DecisionResult::Accept { events, .. } = evaluator.decide(
+    let DecisionResult::Accept { output, events } = evaluator.decide(
         fold_rows(&[
             row(&base_event, 1),
             row(&bid(auction_id, a, dec(10000)), 2),
@@ -128,7 +133,19 @@ fn close_with_bids_records_winner_and_winning_price() {
         panic!("expected accept");
     };
 
+    assert_eq!(
+        output,
+        AuctionClosed {
+            auction_id,
+            reason: AuctionCloseReason::Manual,
+            winner_user_id: Some(a),
+            winning_price: Some(dec(6050)),
+        }
+    );
+
     let events: Vec<_> = events.into_iter().collect();
+    // The output the caller sees must be the event the store receives.
+    assert_eq!(events[0], output);
     assert_eq!(events[0].winner_user_id, Some(a));
     assert_eq!(events[0].winning_price, Some(dec(6050)));
 }
@@ -139,13 +156,25 @@ fn close_no_bids_records_no_winner() {
     let base_event = auction_created(auction_id);
     let evaluator = evaluator_for(auction_id);
 
-    let DecisionResult::Accept { events, .. } =
+    let DecisionResult::Accept { output, events } =
         evaluator.decide(fold_rows(&[row(&base_event, 1)]).unwrap(), &[])
     else {
         panic!("expected accept");
     };
 
+    assert_eq!(
+        output,
+        AuctionClosed {
+            auction_id,
+            reason: AuctionCloseReason::Manual,
+            winner_user_id: None,
+            winning_price: None,
+        }
+    );
+
     let events: Vec<_> = events.into_iter().collect();
+    // The output the caller sees must be the event the store receives.
+    assert_eq!(events[0], output);
     assert_eq!(events[0].winner_user_id, None);
     assert_eq!(events[0].winning_price, None);
 }

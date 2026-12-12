@@ -73,6 +73,7 @@ async fn main() {
     let state = AppState {
         config,
         store,
+        bus: webshell::bus::BusHandle::new(),
         oidc: Arc::new(oidc),
         end_session,
         http,

@@ -1,5 +1,6 @@
 pub mod auctions;
 pub mod auth;
+pub mod bus;
 pub mod claims;
 pub mod config;
 pub mod error;
@@ -25,6 +26,7 @@ use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use tower_sessions::cookie::Key;
 
+pub use bus::BusHandle;
 pub use config::{AppConfig, Environment, ProviderType};
 pub use error::WebshellError;
 pub use state::AppState;
@@ -237,6 +239,7 @@ mod tests {
         AppState {
             config,
             store: crate::store::StoreHandle::start(test_pool(), AuctionConfig::default()),
+            bus: crate::bus::BusHandle::new(),
             oidc: test_oidc_client(),
             end_session: None,
             http: reqwest::Client::new(),

@@ -51,6 +51,8 @@ checks `is_closed`), and no winner is computed for expiry.
 - Rust target: no equivalent exists; `backend-rs` has no background tasks at
   all so far. Needs a scheduler + expiry loop + startup reconcile, wired into
   the store dispatch path (`webshell/src/store.rs`).
+- Design: [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md) (draft —
+  includes the app bus groundwork that item 2 will ride on).
 
 - [ ] Port deadline scheduler (in-memory wakeup index, reschedule semantics)
 - [ ] Port worker loop (emit `AuctionClosed{Reason=Expired}`, retry re-arm)
@@ -71,11 +73,13 @@ the stream; the Rust side keeps only a doc-only `LiveEvent` schema in
   - `appcore/Infra/Live/OutbidDetection.cs` — fold-based outbid / cancel-recipient detection
   - `webshell/Controllers/LiveController.cs` — `GET /api/events/stream` (keep-alives, 429 on cap)
 - Reference tests: `backend/appcore.Tests/Live/*`, `Events/InMemoryAppBusTests`.
-- Rust integration point: emit bus events after successful commit in the
-  store/evaluator path (`wellspring::evaluate_event_async` or the
-  `webshell/src/store.rs` dispatcher).
+- Rust integration point: the app bus is in — `webshell/src/bus.rs`
+  (`BusHandle`, tokio broadcast, D1 call-site emission post-commit). The SSE
+  bridge subscribes to it; see the bus contract in
+  [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md). The centralized
+  emit-from-`wellspring` return path was evaluated and rejected there.
 
-- [ ] Port app bus + hook it after commit
+- [x] Port app bus + hook it after commit (call-site emissions, per D1)
 - [ ] Port live event bridge (+ outbid detection)
 - [ ] Port connection hub + `GET /api/events/stream` route (incl. 429 connect cap)
 - [ ] Tests mirroring `LiveEventBridgeTests` / `OutbidDetectionTests`

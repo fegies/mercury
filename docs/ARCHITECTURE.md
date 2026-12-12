@@ -11,7 +11,7 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | Frontend | SvelteKit + Svelte 5 (runes) | 3.0 / 5.57 |
 | UI | Skeleton UI (Rocket theme) + Tailwind CSS 4 | 3.1 / 4.1 |
 | Backend | Rust + axum + tokio (workspace `backend-rs/`) | Rust 2024 edition |
-| Database | PostgreSQL via tokio-postgres + deadpool (single event-sourced `app_events` table) | 18+ |
+| Database | PostgreSQL via tokio-postgres + deadpool (single event-sourced `app_events` table) | 16+ (verified 16, 17, 18) |
 | Auth | OIDC (openidconnect crate) + signed session cookie | — |
 | API Client | @hey-api/openapi-ts (auto-generated) | 0.99.0 (pinned) |
 | E2E | Playwright journey in a NixOS VM (`tests/`) | — |
@@ -38,7 +38,7 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | Crate | Purpose |
 |---|---|
 | `wellspring` | Store-agnostic DCB core: `Event`/`Aggregate`/`EventSelector`/`Decision` traits and the evaluate loop (gather → decide → commit, retry on conflict) |
-| `appcore` | The domain: event types, the ten evaluators (`evaluators.rs`), aggregate state folds (`state.rs`), selectors (`selectors.rs`), read models (`queries.rs`), the pure `DeadlineScheduler` (`scheduler.rs`) |
+| `appcore` | The domain: event types, the nine evaluators (`evaluators.rs`), aggregate state folds (`state.rs`), selectors (`selectors.rs`), read models (`queries.rs`), the pure `DeadlineScheduler` (`scheduler.rs`) |
 | `wellspring-store-postgres` | The `PostgresStore`: `app_events` schema, compiles selectors to SQL, executes the append consistency check, inserts via binary `COPY` |
 | `webshell` | Everything HTTP: axum router, auth/session/rate limit, static assets + reverse proxy, the store-dispatch worker, the app bus, expiry and live workers, the OpenAPI generator (`bin/openapi.rs`) |
 
@@ -65,7 +65,7 @@ The `/api` subtree is a nested router scoped with the session and rate-limit mid
 | `/api/signin-oidc` | GET | Anonymous | OIDC callback: code exchange, provisioning, session stamp |
 | `/api/logout` | POST | User | Clears the session cookie; `?idp=1` also redirects to the IdP's end-session URL |
 | `/api/userinfo/me` | GET | User | Current user + admin flag |
-| `/api/auctions` | GET/POST | User / Admin | Listing + create |
+| `/api/auctions` | GET/POST | User / Admin | Listing (open auctions + a `MERCURY_LISTING_RECENTLY_CLOSED_DAYS` closed window — a deliberate divergence from the reference's unlimited listing) + create |
 | `/api/auctions/{id}` | GET/PATCH | User / Admin | Detail + edit |
 | `/api/auctions/{id}/bid` | POST | User | Place a maximum bid |
 | `/api/auctions/{id}/extend-close` | POST | Admin | Push the closure time later |
@@ -150,6 +150,7 @@ All settings are `MERCURY_*` environment variables bound to `AppConfig` (`webshe
 - Single `app_events` table, ensured at startup: `sequence_id bigint GENERATED ALWAYS AS IDENTITY`, `insertion_time`, `event_type text`, `payload jsonb`; indexed on `event_type` and a `gin (payload jsonb_path_ops)` index. Events are never deleted.
 - Appends conditionally: transaction-scoped advisory locks derived from the selectors' payload dimensions, plus a commit re-check that recompiles the match server-side and compares a SHA-256 set digest and the head `sequence_id` — conflicts surface as `ConcurrencyConflict` that the evaluate loop retries.
 - Rows are inserted with binary `COPY`; the commit re-check uses the bytea `string_agg` overload (verifiably present on PostgreSQL 16, 17 and 18).
+- Coverage note: the SQL path (selector compilation, advisory locks, the digest re-check, `COPY`) is exercised end to end by the NixOS VM journey; a live-Postgres *unit* harness for it is a known gap.
 
 ### OpenAPI generation
 

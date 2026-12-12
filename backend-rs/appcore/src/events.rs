@@ -218,7 +218,7 @@ impl_event!(UserCreated, USER_CREATED);
 impl_event!(UserUpdated, USER_UPDATED);
 impl_event!(UserRoleChanged, USER_ROLE_CHANGED);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum DecodedEvent {
     AuctionCreated(AuctionCreated),
     AuctionUpdated(AuctionUpdated),

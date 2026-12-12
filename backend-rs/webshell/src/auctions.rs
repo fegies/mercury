@@ -5,6 +5,7 @@ use appcore::evaluators::{
 use appcore::events::{
     AuctionCancelled, AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionCreated,
     AuctionImageRef, AuctionImagesAdded, AuctionImagesRemoved, AuctionUpdated, BidPlaced,
+    DecodedEvent,
 };
 use appcore::queries::AuctionSummary;
 use axum::extract::{Multipart, Path, State};
@@ -192,8 +193,9 @@ pub async fn create_auction(
     };
     let created = state
         .store
-        .evaluate_auction(CreateAuction::new(event, OffsetDateTime::now_utc()))
+        .evaluate_auction(CreateAuction::new(event.clone(), OffsetDateTime::now_utc()))
         .await??;
+    state.bus.notify(DecodedEvent::AuctionCreated(event));
     Ok(Json(created))
 }
 
@@ -253,8 +255,12 @@ pub async fn extend_close(
     };
     state
         .store
-        .evaluate_auction(ExtendAuctionClose::new(event, OffsetDateTime::now_utc()))
+        .evaluate_auction(ExtendAuctionClose::new(
+            event.clone(),
+            OffsetDateTime::now_utc(),
+        ))
         .await??;
+    state.bus.notify(DecodedEvent::AuctionCloseExtended(event));
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -382,7 +388,7 @@ pub async fn close_auction(
     _admin: AdminUser,
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, WebshellError> {
-    state
+    let outcome = state
         .store
         .evaluate_auction(CloseAuction::new(
             AuctionClosed {
@@ -394,6 +400,7 @@ pub async fn close_auction(
             state.auction_config,
         ))
         .await??;
+    state.bus.notify(DecodedEvent::AuctionClosed(outcome));
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -413,10 +420,12 @@ pub async fn cancel_auction(
     _admin: AdminUser,
     Path(id): Path<Uuid>,
 ) -> Result<axum::http::StatusCode, WebshellError> {
+    let event = AuctionCancelled { auction_id: id };
     state
         .store
-        .evaluate_auction(CancelAuction::new(AuctionCancelled { auction_id: id }))
+        .evaluate_auction(CancelAuction::new(event.clone()))
         .await??;
+    state.bus.notify(DecodedEvent::AuctionCancelled(event));
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 

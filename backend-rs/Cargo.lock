@@ -3258,6 +3258,7 @@ dependencies = [
  "async-trait",
  "axum",
  "deadpool-postgres",
+ "futures-util",
  "openidconnect",
  "reqwest",
  "rust_decimal",

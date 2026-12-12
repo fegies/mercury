@@ -133,14 +133,18 @@ webshell crate (the domain crate stays runtime-free, and webshell is the
 only subscriber owner today — lift it if a second binary ever needs bus
 events).
 
-- `BusHandle(broadcast::Sender<DecodedEvent>)` + `Clone` (cloning the
-  sender is the handle): `notify(event)` = a non-`async` `Sender::send`;
+- `BusHandle(broadcast::Sender<Arc<DecodedEvent>>)` + `Clone` (cloning the
+  sender is the handle): `notify(event)` wraps the event in an `Arc` and
+  non-`async` `Sender::send`s it — call sites pass plain events;
   `SendError` with no receivers is ignored, like .NET's silent no-op emit.
-- `subscribe() = sender.subscribe() -> broadcast::Receiver<DecodedEvent>` —
+- `subscribe() = sender.subscribe() -> broadcast::Receiver<Arc<DecodedEvent>>` —
   receivers join by subscribing; subscriber-task death is cleanup-free
   (drop = unsubscribe). No registry, no pruning, no hand fan-out.
-- Payload needs `Clone` (broadcast copies per receiver); `DecodedEvent`
-  gains a derive, its event structs are `Clone` already.
+- The channel carries `Arc<DecodedEvent>` — .NET's reference semantics
+  without the port losing them: a recv is a refcount bump instead of a
+  deep copy, and a generous capacity does not scale the channel's peak
+  memory with the payload size. `Clone` on `DecodedEvent` stays for the
+  eval-side input/output clones (mutation-rate, not bus-related).
 - Capacity: a constant fixed at creation (`BUS_CAPACITY`, ~1024 — generous
   against emit bursts and slow subscribers, tiny in memory).
 

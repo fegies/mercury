@@ -1,11 +1,16 @@
 use appcore::events::DecodedEvent;
+use std::sync::Arc;
 use tokio::sync::broadcast;
 
 // Generous against emit bursts and slow subscribers, tiny in memory.
 pub const BUS_CAPACITY: usize = 1024;
 
+// Carrying the events as Arc keeps .NET's reference semantics: ring slots
+// are pointer-sized and recv increments a refcount instead of deep-copying,
+// so a generous capacity does not scale the channel's peak memory with the
+// payload size.
 #[derive(Clone)]
-pub struct BusHandle(broadcast::Sender<DecodedEvent>);
+pub struct BusHandle(broadcast::Sender<Arc<DecodedEvent>>);
 
 impl BusHandle {
     pub fn new() -> Self {
@@ -21,10 +26,10 @@ impl BusHandle {
     pub fn notify(&self, event: DecodedEvent) {
         // The only send failure is "no receivers"; emitting to nobody must be
         // a silent no-op, not an error.
-        let _ = self.0.send(event);
+        let _ = self.0.send(Arc::new(event));
     }
 
-    pub fn subscribe(&self) -> broadcast::Receiver<DecodedEvent> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Arc<DecodedEvent>> {
         self.0.subscribe()
     }
 }
@@ -46,8 +51,8 @@ mod tests {
         DecodedEvent::AuctionCancelled(AuctionCancelled { auction_id })
     }
 
-    fn next_auction_id(received: Result<DecodedEvent, RecvError>) -> Uuid {
-        match received.expect("event should arrive") {
+    fn next_auction_id(received: Result<Arc<DecodedEvent>, RecvError>) -> Uuid {
+        match received.expect("event should arrive").as_ref() {
             DecodedEvent::AuctionCancelled(event) => event.auction_id,
             other => panic!("unexpected event: {other:?}"),
         }

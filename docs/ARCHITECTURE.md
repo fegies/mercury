@@ -2,7 +2,7 @@
 
 Self-hosted auction platform for organization-internal auctions. Users browse and bid on auctions; admins create and manage them.
 
-The backend is the **Rust webshell** (`backend-rs/`), ported from the original ASP.NET Core implementation — see `docs/PORT-STATUS.md` for the port tracker and the deliberate divergences. The frozen `backend/` tree stays in the repo only as the historical reference: it is not the operative backend, new work never touches it, and it is slated for deletion once the port is fully retired. Its OpenAPI spec path (`backend/webshell/openapi/webshell_backend.json`) is the one exception — the Rust generator still writes the published client contract there (see the API client section).
+The backend is the **Rust webshell** (`backend-rs/`). The original ASP.NET Core implementation was fully ported and has been removed from the repository; deliberate divergences from it are recorded inline in this document (the listing window, the commit re-check, the live-events transport).
 
 ## Tech Stack
 
@@ -29,7 +29,6 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | `frontend/src/routes/` | SvelteKit file-based routing |
 | `nix/` | Nix packaging (container image) |
 | `tests/` | Nix system tests (container smoke test, Playwright e2e) |
-| `backend/` | Frozen ASP.NET Core reference (historical, slated for deletion) |
 
 ## Backend Architecture
 
@@ -154,10 +153,10 @@ All settings are `MERCURY_*` environment variables bound to `AppConfig` (`webshe
 
 ### OpenAPI generation
 
-The published spec is `backend/webshell/openapi/webshell_backend.json` — a .NET-era path, but the operative, shared contract file. Regenerate it with the Rust generator and refresh the frontend client:
+The published spec is `frontend/openapi/webshell_backend.json` — written by the Rust generator, consumed by the frontend's client generation. Regenerate it with the Rust generator and refresh the frontend client:
 
 ```bash
-cd backend-rs && cargo run -p webshell --bin openapi   # writes ../backend/webshell/openapi/webshell_backend.json
+cd backend-rs && cargo run -p webshell --bin openapi   # writes ../frontend/openapi/webshell_backend.json
 cd ../frontend && npm run openapi-ts                   # regenerates src/lib/client/
 ```
 
@@ -195,7 +194,7 @@ SvelteKit is stateless: no database access, no server-side session state. Pages/
 
 ### API Client
 
-Auto-generated from the OpenAPI spec (`backend/webshell/openapi/webshell_backend.json`, written by the Rust generator — see above) via `@hey-api/openapi-ts`:
+Auto-generated from the OpenAPI spec (`frontend/openapi/webshell_backend.json`, written by the Rust generator — see above) via `@hey-api/openapi-ts`:
 - Output: `src/lib/client/`
 - Single `BackendClient` class with typed SDK methods
 - Factory: `build_client(event)` in `src/lib/api.ts` creates SSR-compatible client

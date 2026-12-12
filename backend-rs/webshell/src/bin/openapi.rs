@@ -50,7 +50,7 @@ fn main() {
 
     // utoipa names operations after their handler functions; the frontend's
     // client generation names methods from method + path instead, so the
-    // C#-generated spec carries no operationId at all.
+    // published spec carries no operationId at all.
     for item in api.paths.paths.values_mut() {
         for operation in [
             item.get.as_mut(),
@@ -69,12 +69,12 @@ fn main() {
         }
     }
 
-    // The frontend's openapi-ts config reads ../backend/webshell/openapi/
-    // webshell_backend.json relative to the frontend workspace root.
+    // The frontend's openapi-ts config reads ../frontend/openapi/
+    // webshell_backend.json relative to the backend-rs workspace root.
     let target = std::env::args().nth(1).unwrap_or_else(|| {
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../backend/webshell/openapi/webshell_backend.json"
+            "/../../frontend/openapi/webshell_backend.json"
         )
         .to_string()
     });

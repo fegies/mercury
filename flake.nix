@@ -52,13 +52,6 @@
                 components = ["rustc" "cargo" "clippy" "rustfmt" "rust-analyzer" "rust-src"];
               };
 
-              languages = {
-                dotnet = {
-                  enable = true;
-                  package = pkgs.dotnet-sdk_10;
-                };
-              };
-
               services.postgres = {
                 enable = true;
                 package = pkgs.postgresql_18;
@@ -68,7 +61,6 @@
               };
 
               processes = {
-                # backend.exec = "cd backend && export RUST_BACKTRACE=1 && exec cargo watch -x run";
                 frontend.exec = "cd frontend && exec npm run dev";
               };
 

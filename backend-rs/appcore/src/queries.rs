@@ -9,7 +9,9 @@ use crate::evaluators::bid_pricing;
 use crate::selectors::{
     AuctionLifecycleSelector, AuctionSelector, ListingSelector, OidIdentitySelector, UserSelector,
 };
-use crate::state::{AuctionState, CatalogState, ListingState, UserState};
+use crate::state::{
+    AuctionState, CatalogState, DistinctBidders, ListingState, OutbidReconstruction, UserState,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuctionSummary {
@@ -77,6 +79,36 @@ pub async fn auction_state<S: EventStore>(
     let selector = AuctionSelector::for_auction(auction_id);
     let state = project::<S, AuctionState>(store, &selector).await?;
     Ok(state)
+}
+
+/// The bid-attribution fold the live bridge runs per `BidPlaced` event, over
+/// the auction's scoped event history: the state before the incoming
+/// (bidder, maximum) was incorporated and the state after every event so
+/// far. None when the incoming bid is not part of the read snapshot. The
+/// incident identity rides as fold parameters — the caller constructs the
+/// aggregate, `seed()` cannot carry them — through the same
+/// `query_context` read shape `project` uses.
+pub async fn outbid_reconstruction<S: EventStore>(
+    store: &mut S,
+    auction_id: Uuid,
+    incident: (Uuid, Decimal),
+) -> Result<Option<OutbidReconstruction>, S::Err> {
+    let mut state = OutbidReconstruction::for_incident(incident.0, incident.1);
+    let selector = AuctionSelector::for_auction(auction_id);
+    let selectors: [&dyn EventSelector; 1] = [&selector];
+    let _lease = store.query_context(&selectors, &mut state).await?;
+    let matched = state.matched;
+    Ok(matched.then_some(state))
+}
+
+/// Every user that ever bid on the auction, in first-bid order.
+pub async fn distinct_bidders<S: EventStore>(
+    store: &mut S,
+    auction_id: Uuid,
+) -> Result<Vec<Uuid>, S::Err> {
+    let selector = AuctionSelector::for_auction(auction_id);
+    let state = project::<S, DistinctBidders>(store, &selector).await?;
+    Ok(state.bidders().to_vec())
 }
 
 /// The auction ids the listing still shows: every created auction whose id

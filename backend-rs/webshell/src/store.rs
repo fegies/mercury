@@ -4,7 +4,7 @@ use std::pin::Pin;
 use appcore::config::AuctionConfig;
 use appcore::evaluators::{AuctionDecision, InvariantViolation, evaluate_auction};
 use appcore::queries::{self, AuctionSummary, OpenAuction};
-use appcore::state::{AuctionState, UserState};
+use appcore::state::{AuctionState, OutbidReconstruction, UserState};
 use deadpool_postgres::{Object, Pool};
 use futures_util::FutureExt;
 use tokio::sync::{mpsc, oneshot};
@@ -223,6 +223,36 @@ impl StoreHandle {
     ) -> impl Future<Output = Result<AuctionState, WebshellError>> + '_ {
         self.dispatch_query(move |mut object| async move {
             queries::auction_state(&mut PostgresStore::new(&mut **object), auction_id)
+                .await
+                .map_err(internal)
+        })
+    }
+
+    /// The live bridge's per-`BidPlaced` attribution read over one auction's
+    /// events; the incident (bidder, maximum) is a parameter of the fold.
+    pub fn outbid_reconstruction(
+        &self,
+        auction_id: Uuid,
+        incident: (Uuid, rust_decimal::Decimal),
+    ) -> impl Future<Output = Result<Option<OutbidReconstruction>, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::outbid_reconstruction(
+                &mut PostgresStore::new(&mut **object),
+                auction_id,
+                incident,
+            )
+            .await
+            .map_err(internal)
+        })
+    }
+
+    /// The cancel notification's audience: every bidder, in first-bid order.
+    pub fn distinct_bidders(
+        &self,
+        auction_id: Uuid,
+    ) -> impl Future<Output = Result<Vec<Uuid>, WebshellError>> + '_ {
+        self.dispatch_query(move |mut object| async move {
+            queries::distinct_bidders(&mut PostgresStore::new(&mut **object), auction_id)
                 .await
                 .map_err(internal)
         })

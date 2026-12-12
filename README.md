@@ -29,7 +29,7 @@ browser ──▶ webshell :8080 ──┬──▶ SvelteKit frontend (SSR, sta
 | --------- | ----------------------------------------------------------------- |
 | Frontend  | SvelteKit 3 + Svelte 5, Tailwind 4, generated API client          |
 | Backend   | Rust webshell (axum + tokio-postgres), DCB event sourcing         |
-| Database  | PostgreSQL 18+ (single `app_events` event table, auto-created)    |
+| Database  | PostgreSQL 16+ (single `app_events` event table, auto-created)    |
 | Container | Nix-built rootless OCI image: Rust webshell as the single entry point (API + static assets + reverse proxy) + SvelteKit SSR, tini as PID 1 |
 
 ## Quickstart (development)
@@ -105,7 +105,6 @@ via `MERCURY_DATABASE_URL`.
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md)      | Container deployment, env vars, volume, TLS  |
 | [`docs/bids.md`](docs/bids.md)                  | Bidding rules and semantics                  |
 | [`docs/events/`](docs/events/README.md)         | Event store and auction lifecycle internals  |
-| [`docs/PORT-STATUS.md`](docs/PORT-STATUS.md)    | .NET → Rust rewrite tracker: ported vs pending |
 | [`agents.md`](agents.md)                        | Contributor/agent guide (style, commands)    |
 
 ## Testing

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Self-hosted auction platform for organization-internal auctions. SvelteKit frontend + Rust webshell backend (`backend-rs/`) + PostgreSQL. The frozen ASP.NET Core tree (`backend/`) is historical reference only — name it, if at all, as the archive the Rust port came from; it is not operative and is slated for deletion once the port completes.
+Self-hosted auction platform for organization-internal auctions. SvelteKit frontend + Rust webshell backend (`backend-rs/`) + PostgreSQL. The original ASP.NET Core implementation was fully ported and removed from the repository; any .NET-era reference still found in code or docs is historical residue, not a live dependency.
 
 **Read `docs/ARCHITECTURE.md` first** for detailed architecture, routing, and data model.
 
@@ -36,7 +36,7 @@ npm run openapi-ts   # Regenerate API client from backend OpenAPI spec
 cargo build                               # Build workspace
 cargo run -p webshell                     # Run backend (reads the MERCURY_* env vars, docs/DEPLOYMENT.md)
 cargo test --workspace                    # Run all tests
-cargo run -p webshell --bin openapi       # Regenerate the OpenAPI spec (backend/webshell/openapi/webshell_backend.json)
+cargo run -p webshell --bin openapi       # Regenerate the OpenAPI spec (frontend/openapi/webshell_backend.json)
 ```
 
 ### Nix system tests (`tests/`)
@@ -54,8 +54,7 @@ The full browser e2e journey runs via
 driving the OIDC mock, bids, and live notifications delivered over the SSE
 stream (`GET /api/events/stream`, which landed with the live-events port).
 The e2e asserts those push notifications end to end. The attribute lives in
-`flake.nix` — if it is not currently enabled there, restore it per
-`docs/PORT-STATUS.md` item 3 before relying on this command.
+`flake.nix` (`tests.<system>.integration`).
 
 ### Dev Environment
 
@@ -121,7 +120,7 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 
 - **All API calls MUST use the generated client.** Never call the backend with raw `fetch`/`event.fetch`/`createClient` directly — always go through `build_client(event)` and one of the `BackendClient` methods (e.g. `client.getApiAuctions`). The only exceptions are the OIDC login/logout flow (`/api/login`, `/api/logout`), which are browser redirects, not data API calls.
 - Auto-generated from OpenAPI spec via `@hey-api/openapi-ts`
-- Source: `backend/webshell/openapi/webshell_backend.json` (written by the Rust generator; the .NET-era directory just hosts the shared path) → output: `frontend/src/lib/client/`
+- Source: `frontend/openapi/webshell_backend.json` (written by the Rust generator) → output: `frontend/src/lib/client/`
 - After endpoint changes in `backend-rs/webshell` (DTOs, routes, status codes): run `cargo run -p webshell --bin openapi` from `backend-rs/`, then run `npm run openapi-ts` in frontend
 - Client factory: `build_client(event)` in `src/lib/api.ts` — it resolves the backend URL (`MERCURY_BACKEND_URL`, falling back to the public origin) and attaches the request's cookie header automatically; never set those up manually
 - **No duplicate frontend types.** Use the generated `AuctionSummary`/request types from `src/lib/client/types.gen.ts` directly (re-exported via `src/lib/types/auction.ts` if convenient). To keep generated types "nice" (required vs optional fields), mark always-present webshell DTO fields with `#[schema(required)]` (`utoipa`) so the OpenAPI `required` array is populated.
@@ -168,4 +167,4 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 ## Notes
 
 - The frontend is stateless: no database access and no server-side session state — pages/actions only proxy the backend API for SSR
-- **OpenAPI spec generation:** `cargo run -p webshell --bin openapi` (run inside `backend-rs/`) writes `backend/webshell/openapi/webshell_backend.json` — the path the frontend's `npm run openapi-ts` reads. The `backend/webshell` directory is .NET-era, but this file is the operative shared contract. An explicit path argument writes the spec elsewhere (handy for inspecting a diff locally). The webshell serves no spec endpoint.
+- **OpenAPI spec generation:** `cargo run -p webshell --bin openapi` (run inside `backend-rs/`) writes `frontend/openapi/webshell_backend.json` — the path the frontend's `npm run openapi-ts` reads. It is the operative shared contract, committed as part of the frontend workspace. An explicit path argument writes the spec elsewhere (handy for inspecting a diff locally). The webshell serves no spec endpoint.

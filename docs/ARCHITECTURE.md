@@ -2,7 +2,7 @@
 
 Self-hosted auction platform for organization-internal auctions. Users browse and bid on auctions; admins create and manage them.
 
-The backend is the **Rust webshell** (`backend-rs/`), ported from the original ASP.NET Core implementation — see `docs/PORT-STATUS.md` for the port tracker and the deliberate divergences. The frozen `backend/` tree stays in the repo only as the historical reference: it is not the operative backend, new work never touches it, and it is slated for deletion once the port is fully retired. Its OpenAPI spec path (`backend/webshell/openapi/webshell_backend.json`) is the one exception — the Rust generator still writes the published client contract there (see the API client section).
+The backend is the **Rust webshell** (`backend-rs/`). The original ASP.NET Core implementation was fully ported and has been removed from the repository; deliberate divergences from it are recorded inline in this document (the listing window, the commit re-check, the live-events transport).
 
 ## Tech Stack
 
@@ -11,7 +11,7 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | Frontend | SvelteKit + Svelte 5 (runes) | 3.0 / 5.57 |
 | UI | Skeleton UI (Rocket theme) + Tailwind CSS 4 | 3.1 / 4.1 |
 | Backend | Rust + axum + tokio (workspace `backend-rs/`) | Rust 2024 edition |
-| Database | PostgreSQL via tokio-postgres + deadpool (single event-sourced `app_events` table) | 18+ |
+| Database | PostgreSQL via tokio-postgres + deadpool (single event-sourced `app_events` table) | 16+ (verified 16, 17, 18) |
 | Auth | OIDC (openidconnect crate) + signed session cookie | — |
 | API Client | @hey-api/openapi-ts (auto-generated) | 0.99.0 (pinned) |
 | E2E | Playwright journey in a NixOS VM (`tests/`) | — |
@@ -29,7 +29,6 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | `frontend/src/routes/` | SvelteKit file-based routing |
 | `nix/` | Nix packaging (container image) |
 | `tests/` | Nix system tests (container smoke test, Playwright e2e) |
-| `backend/` | Frozen ASP.NET Core reference (historical, slated for deletion) |
 
 ## Backend Architecture
 
@@ -38,7 +37,7 @@ The backend is the **Rust webshell** (`backend-rs/`), ported from the original A
 | Crate | Purpose |
 |---|---|
 | `wellspring` | Store-agnostic DCB core: `Event`/`Aggregate`/`EventSelector`/`Decision` traits and the evaluate loop (gather → decide → commit, retry on conflict) |
-| `appcore` | The domain: event types, the ten evaluators (`evaluators.rs`), aggregate state folds (`state.rs`), selectors (`selectors.rs`), read models (`queries.rs`), the pure `DeadlineScheduler` (`scheduler.rs`) |
+| `appcore` | The domain: event types, the nine evaluators (`evaluators.rs`), aggregate state folds (`state.rs`), selectors (`selectors.rs`), read models (`queries.rs`), the pure `DeadlineScheduler` (`scheduler.rs`) |
 | `wellspring-store-postgres` | The `PostgresStore`: `app_events` schema, compiles selectors to SQL, executes the append consistency check, inserts via binary `COPY` |
 | `webshell` | Everything HTTP: axum router, auth/session/rate limit, static assets + reverse proxy, the store-dispatch worker, the app bus, expiry and live workers, the OpenAPI generator (`bin/openapi.rs`) |
 
@@ -60,12 +59,12 @@ The `/api` subtree is a nested router scoped with the session and rate-limit mid
 
 | Route | Method | Auth | Purpose |
 |---|---|---|---|
-| `/api/healthz` | GET | Anonymous | Liveness probe (JSON `"ok"`) |
+| `/api/healthz` | GET | Anonymous | Liveness probe (plain-text `ok`) |
 | `/api/login` | GET | Anonymous/sign-in | Starts (or resumes) the OIDC flow; `return_to` must be a local URL |
 | `/api/signin-oidc` | GET | Anonymous | OIDC callback: code exchange, provisioning, session stamp |
 | `/api/logout` | POST | User | Clears the session cookie; `?idp=1` also redirects to the IdP's end-session URL |
 | `/api/userinfo/me` | GET | User | Current user + admin flag |
-| `/api/auctions` | GET/POST | User / Admin | Listing + create |
+| `/api/auctions` | GET/POST | User / Admin | Listing (open auctions + a `MERCURY_LISTING_RECENTLY_CLOSED_DAYS` closed window — a deliberate divergence from the reference's unlimited listing) + create |
 | `/api/auctions/{id}` | GET/PATCH | User / Admin | Detail + edit |
 | `/api/auctions/{id}/bid` | POST | User | Place a maximum bid |
 | `/api/auctions/{id}/extend-close` | POST | Admin | Push the closure time later |
@@ -150,13 +149,14 @@ All settings are `MERCURY_*` environment variables bound to `AppConfig` (`webshe
 - Single `app_events` table, ensured at startup: `sequence_id bigint GENERATED ALWAYS AS IDENTITY`, `insertion_time`, `event_type text`, `payload jsonb`; indexed on `event_type` and a `gin (payload jsonb_path_ops)` index. Events are never deleted.
 - Appends conditionally: transaction-scoped advisory locks derived from the selectors' payload dimensions, plus a commit re-check that recompiles the match server-side and compares a SHA-256 set digest and the head `sequence_id` — conflicts surface as `ConcurrencyConflict` that the evaluate loop retries.
 - Rows are inserted with binary `COPY`; the commit re-check uses the bytea `string_agg` overload (verifiably present on PostgreSQL 16, 17 and 18).
+- Coverage note: the SQL path (selector compilation, advisory locks, the digest re-check, `COPY`) is exercised end to end by the NixOS VM journey; a live-Postgres *unit* harness for it is a known gap.
 
 ### OpenAPI generation
 
-The published spec is `backend/webshell/openapi/webshell_backend.json` — a .NET-era path, but the operative, shared contract file. Regenerate it with the Rust generator and refresh the frontend client:
+The published spec is `frontend/openapi/webshell_backend.json` — written by the Rust generator, consumed by the frontend's client generation. Regenerate it with the Rust generator and refresh the frontend client:
 
 ```bash
-cd backend-rs && cargo run -p webshell --bin openapi   # writes ../backend/webshell/openapi/webshell_backend.json
+cd backend-rs && cargo run -p webshell --bin openapi   # writes ../frontend/openapi/webshell_backend.json
 cd ../frontend && npm run openapi-ts                   # regenerates src/lib/client/
 ```
 
@@ -194,7 +194,7 @@ SvelteKit is stateless: no database access, no server-side session state. Pages/
 
 ### API Client
 
-Auto-generated from the OpenAPI spec (`backend/webshell/openapi/webshell_backend.json`, written by the Rust generator — see above) via `@hey-api/openapi-ts`:
+Auto-generated from the OpenAPI spec (`frontend/openapi/webshell_backend.json`, written by the Rust generator — see above) via `@hey-api/openapi-ts`:
 - Output: `src/lib/client/`
 - Single `BackendClient` class with typed SDK methods
 - Factory: `build_client(event)` in `src/lib/api.ts` creates SSR-compatible client

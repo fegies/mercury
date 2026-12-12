@@ -217,7 +217,8 @@ users), so users who are actively working rarely notice it. Consequences:
 - A user who also ended their IdP session must sign in again explicitly —
   the challenge becomes the regular login prompt.
 - A request that arrives after the cookie expired (e.g. a bid submitted
-  exactly then) fails with 401 instead of being silently refreshed; the
+  exactly then) is answered with the 302 redirect to the IdP login
+  challenge instead of being silently refreshed; the
   live-notification stream recovers on its own by re-running the sign-in
   flow.
 

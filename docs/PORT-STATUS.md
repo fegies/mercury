@@ -57,9 +57,9 @@ checks `is_closed`), and no winner is computed for expiry.
   `queries::open_auctions` through a `StoreHandle` pass-through. Store access
   stays on the dispatch path; the closed event emitted post-commit is
   `CloseAuction::Output` itself.
-- Design: [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md) (implemented
-  across the bus PR and this one; the bus-contract section is the piece
-  item 2's SSE bridge builds on).
+- Design: realized and removed — the record lives in the porting commits;
+  the read-scoping rule the design minted is now a repo rule in
+  `agents.md`.
 
 - [x] Port deadline scheduler (in-memory wakeup index, reschedule semantics)
 - [x] Port worker loop (emit `AuctionClosed{Reason=Expired}`, retry re-arm)
@@ -85,9 +85,10 @@ the stream; the Rust side keeps only a doc-only `LiveEvent` schema in
 - Reference tests: `backend/appcore.Tests/Live/*`, `Events/InMemoryAppBusTests`.
 - Rust integration point: the app bus is in — `webshell/src/bus.rs`
   (`BusHandle`, tokio broadcast, D1 call-site emission post-commit). The SSE
-  bridge subscribes to it; see the bus contract in
-  [`docs/PORT-EXPIRY-DESIGN.md`](PORT-EXPIRY-DESIGN.md). The centralized
-  emit-from-`wellspring` return path was evaluated and rejected there.
+  bridge subscribes to it; the bus contract (capacity, per-receiver lag,
+  post-commit emission discipline) is pinned by `bus.rs` and its tests. The
+  centralized emit-from-`wellspring` return path was evaluated and rejected
+  (by the expiry design, which is now removed with the port done).
 
 - [x] Port app bus + hook it after commit (call-site emissions, per D1)
 - [ ] Port live event bridge (+ outbid detection)

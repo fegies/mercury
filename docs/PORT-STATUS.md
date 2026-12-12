@@ -16,10 +16,12 @@ implementation; the frontend's OpenAPI client is regenerated from the **Rust**
 generator (`backend-rs/webshell/src/bin/openapi.rs` writes
 `backend/webshell/openapi/webshell_backend.json`, the same path as before).
 HTTP endpoint coverage is near-complete and the event-sourcing port is solid.
-Auction expiry is ported (item 1: scheduler + worker + startup reconcile), so
-the remaining functional gap is the **real-time layer**: the SSE/live-events
-pipeline is not ported yet, which means production delivers no push
-notifications or live price updates.
+The expiry worker (item 1: scheduler + worker + startup reconcile) and the
+live-events SSE pipeline (item 2: bus bridge, connection hub, outbid
+detection, `GET /api/events/stream`) are ported too, so what remains is
+verification and upkeep: re-enabling the integration e2e (item 3), resolving
+the recorded small divergences (item 4), documentation debt (item 5), and
+test-coverage gaps (item 6).
 
 ## Ported and verified (parity confirmed)
 
@@ -71,10 +73,12 @@ checks `is_closed`), and no winner is computed for expiry.
 
 ### 2. Live events / SSE pipeline
 
-User-visible today: **no push notifications (outbid/won/cancelled) and no live
-price updates**. The frontend (`frontend/src/lib/live.ts`) is already wired to
-the stream; the Rust side keeps only a doc-only `LiveEvent` schema in
-`bin/openapi.rs` to preserve the client contract.
+User-visible finding: before this item the **push notifications
+(outbid/won/cancelled) and live price updates were not ported**. The
+frontend (`frontend/src/lib/live.ts`) is already wired to the stream; the
+Rust side carried only a doc-only `LiveEvent` schema in `bin/openapi.rs`
+to preserve the client contract, now replaced by the implemented types
+(byte-identical generated spec).
 
 - .NET reference (five pieces, all absent in Rust):
   - `appcore/Infra/Events/InMemoryAppBus.cs` / `IAppBus.cs` — post-commit event pump
@@ -83,17 +87,33 @@ the stream; the Rust side keeps only a doc-only `LiveEvent` schema in
   - `appcore/Infra/Live/OutbidDetection.cs` — fold-based outbid / cancel-recipient detection
   - `webshell/Controllers/LiveController.cs` — `GET /api/events/stream` (keep-alives, 429 on cap)
 - Reference tests: `backend/appcore.Tests/Live/*`, `Events/InMemoryAppBusTests`.
-- Rust integration point: the app bus is in — `webshell/src/bus.rs`
-  (`BusHandle`, tokio broadcast, D1 call-site emission post-commit). The SSE
-  bridge subscribes to it; the bus contract (capacity, per-receiver lag,
-  post-commit emission discipline) is pinned by `bus.rs` and its tests. The
-  centralized emit-from-`wellspring` return path was evaluated and rejected
-  (by the expiry design, which is now removed with the port done).
+- Rust integration point (landed): `webshell/src/live.rs` — the bridge task
+  subscribed to the app bus (`webshell/src/bus.rs`; the six call-site
+  emissions now include `BidPlaced` from `place_bid`), the connection hub
+  (per-user cap 20, guard-based disconnect), and the `GET /api/events/stream`
+  route (SSE, keep-alive, 429 on the cap, `X-Accel-Buffering` off). Outbid
+  detection folds in `appcore` (`OutbidReconstruction` + `DistinctBidders`
+  aggregates, both store-scoped reads per the read-scoping rule). .NET's
+  linked `ApplicationStopping` maps to a shutdown watch in `AppState`: open
+  stream bodies end on stop, or axum's graceful shutdown would wait on them
+  forever. Deliberate divergences: per-connection tokio broadcast channels
+  (bounded, lag-detected) in place of .NET's bounded DropOldest queues —
+  same transient/backpressure philosophy, drops surface as `Lagged`; the
+  keep-alive comment is written when the stream sits idle 25 s, not
+  unconditionally; targeted reads that fault log-and-skip, matching .NET's
+  bus pump behavior (which catches and logs handler faults). Bridge
+  orchestration itself is covered by the fold (appcore) and hub (webshell)
+  test sets rather than a store seam — no `StoreHandle` trait exists and
+  inventing one costs more than the arms it would test.
 
 - [x] Port app bus + hook it after commit (call-site emissions, per D1)
-- [ ] Port live event bridge (+ outbid detection)
-- [ ] Port connection hub + `GET /api/events/stream` route (incl. 429 connect cap)
-- [ ] Tests mirroring `LiveEventBridgeTests` / `OutbidDetectionTests`
+- [x] Port live event bridge (+ outbid detection)
+- [x] Port connection hub + `GET /api/events/stream` route (incl. 429 connect cap)
+- [x] Tests mirroring `LiveEventBridgeTests` / `OutbidDetectionTests`
+      (outbid fold + distinct bidders 1:1 against `OutbidDetectionTests`;
+      hub cap/isolation/broadcast/lag against `LiveEventHubTests`; the
+      bridge-orchestration harness case is a documented simplification,
+      see the integration point above)
 
 ### 3. Re-enable the integration e2e test
 

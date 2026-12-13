@@ -39,11 +39,12 @@
           modules = [
             {
               # https://devenv.sh/reference/options/
-              packages = with pkgs; [
-                nodejs_26
-                prettier
-                postgresql
-                jq
+              packages = [
+                pkgs.nodejs_26
+                pkgs.prettier
+                pkgs.postgresql
+                pkgs.jq
+                pkgs.cargo-nextest
               ];
 
               languages.rust = {

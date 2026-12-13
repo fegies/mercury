@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use appcore::config::AuctionConfig;
-use appcore::evaluators::CloseAuction;
+use appcore::evaluators::{AuctionDecision, CloseAuction};
 use appcore::events::{AuctionCloseReason, AuctionClosed, DecodedEvent};
 use appcore::queries::OpenAuction;
 use appcore::scheduler::{DeadlineScheduler, Due, WAKE_CAP};
@@ -80,15 +80,18 @@ async fn handle_due(
     let auction_id = due.auction_id;
     let outcome = interpret(
         store
-            .evaluate_auction(CloseAuction::new(
-                AuctionClosed {
-                    auction_id,
-                    reason: AuctionCloseReason::Expired,
-                    winner_user_id: None,
-                    winning_price: None,
-                },
-                config,
-            ))
+            .evaluate_event(
+                CloseAuction::new(
+                    AuctionClosed {
+                        auction_id,
+                        reason: AuctionCloseReason::Expired,
+                        winner_user_id: None,
+                        winning_price: None,
+                    },
+                    config,
+                )
+                .as_decision(),
+            )
             .await,
     );
     match outcome {

@@ -1,6 +1,6 @@
 use appcore::evaluators::{
-    AddImages, BidResult, CancelAuction, CloseAuction, CreateAuction, ExtendAuctionClose, PlaceBid,
-    RemoveImages, UpdateAuction,
+    AddImages, AuctionDecision, BidResult, CancelAuction, CloseAuction, CreateAuction,
+    ExtendAuctionClose, PlaceBid, RemoveImages, UpdateAuction,
 };
 use appcore::events::{
     AuctionCancelled, AuctionCloseExtended, AuctionCloseReason, AuctionClosed, AuctionCreated,
@@ -193,7 +193,7 @@ pub async fn create_auction(
     };
     let created = state
         .store
-        .evaluate_auction(CreateAuction::new(event.clone(), OffsetDateTime::now_utc()))
+        .evaluate_event(CreateAuction::new(event.clone(), OffsetDateTime::now_utc()).as_decision())
         .await??;
     state.bus.notify(DecodedEvent::AuctionCreated(event));
     Ok(Json(created))
@@ -226,7 +226,7 @@ pub async fn update_auction(
     };
     state
         .store
-        .evaluate_auction(UpdateAuction::new(event))
+        .evaluate_event(UpdateAuction::new(event).as_decision())
         .await??;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
@@ -255,10 +255,9 @@ pub async fn extend_close(
     };
     state
         .store
-        .evaluate_auction(ExtendAuctionClose::new(
-            event.clone(),
-            OffsetDateTime::now_utc(),
-        ))
+        .evaluate_event(
+            ExtendAuctionClose::new(event.clone(), OffsetDateTime::now_utc()).as_decision(),
+        )
         .await??;
     state.bus.notify(DecodedEvent::AuctionCloseExtended(event));
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -320,10 +319,13 @@ pub async fn upload_images(
     // a pool fault must not skip the rollback either.
     let result = match state
         .store
-        .evaluate_auction(AddImages::new(AuctionImagesAdded {
-            auction_id: id,
-            images: image_refs.clone(),
-        }))
+        .evaluate_event(
+            AddImages::new(AuctionImagesAdded {
+                auction_id: id,
+                images: image_refs.clone(),
+            })
+            .as_decision(),
+        )
         .await
     {
         Ok(Ok(())) => Ok(()),
@@ -363,10 +365,13 @@ pub async fn remove_image(
 ) -> Result<axum::http::StatusCode, WebshellError> {
     state
         .store
-        .evaluate_auction(RemoveImages::new(AuctionImagesRemoved {
-            auction_id: id,
-            image_ids: vec![image_id],
-        }))
+        .evaluate_event(
+            RemoveImages::new(AuctionImagesRemoved {
+                auction_id: id,
+                image_ids: vec![image_id],
+            })
+            .as_decision(),
+        )
         .await??;
     state.image_storage.delete(IMAGE_AREA, image_id).await;
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -390,15 +395,18 @@ pub async fn close_auction(
 ) -> Result<axum::http::StatusCode, WebshellError> {
     let outcome = state
         .store
-        .evaluate_auction(CloseAuction::new(
-            AuctionClosed {
-                auction_id: id,
-                reason: AuctionCloseReason::Manual,
-                winner_user_id: None,
-                winning_price: None,
-            },
-            state.auction_config,
-        ))
+        .evaluate_event(
+            CloseAuction::new(
+                AuctionClosed {
+                    auction_id: id,
+                    reason: AuctionCloseReason::Manual,
+                    winner_user_id: None,
+                    winning_price: None,
+                },
+                state.auction_config,
+            )
+            .as_decision(),
+        )
         .await??;
     state.bus.notify(DecodedEvent::AuctionClosed(outcome));
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -423,7 +431,7 @@ pub async fn cancel_auction(
     let event = AuctionCancelled { auction_id: id };
     state
         .store
-        .evaluate_auction(CancelAuction::new(event.clone()))
+        .evaluate_event(CancelAuction::new(event.clone()).as_decision())
         .await??;
     state.bus.notify(DecodedEvent::AuctionCancelled(event));
     Ok(axum::http::StatusCode::NO_CONTENT)
@@ -513,7 +521,7 @@ pub async fn place_bid(
     };
     let result = state
         .store
-        .evaluate_auction(PlaceBid::new(event.clone(), state.auction_config))
+        .evaluate_event(PlaceBid::new(event.clone(), state.auction_config).as_decision())
         .await??;
     state.bus.notify(DecodedEvent::BidPlaced(event));
     Ok(Json(BidResultDto::from(result)))

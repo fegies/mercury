@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use wellspring::{Decision, DecisionResult, EvalError, Event, EventStore, evaluate_event_async};
+use wellspring::{Decision, DecisionResult, Event};
 
 use crate::config::AuctionConfig;
 use crate::events::{
@@ -46,9 +46,14 @@ pub trait AuctionDecision: Sized + 'static {
         state: AuctionState,
         selectors: &[AuctionSelector],
     ) -> AuctionDecisionResult<Self>;
+
+    #[allow(private_interfaces)]
+    fn as_decision(self) -> AuctionShim<Self> {
+        AuctionShim(self)
+    }
 }
 
-struct AuctionShim<D: AuctionDecision>(D);
+pub struct AuctionShim<D: AuctionDecision>(D);
 
 impl<D: AuctionDecision> From<D> for AuctionShim<D> {
     fn from(decision: D) -> Self {
@@ -75,13 +80,6 @@ impl<D: AuctionDecision> Decision<AuctionState> for AuctionShim<D> {
     ) -> DecisionResult<Self::Output, Self::TNewEvents<'s>, Self::TErr, Self::TSelectors<'s>> {
         AuctionDecision::decide(&self.0, context, selectors)
     }
-}
-
-pub async fn evaluate_auction<D: AuctionDecision>(
-    decision: D,
-    store: &mut impl EventStore,
-) -> Result<Result<D::Output, InvariantViolation>, EvalError> {
-    evaluate_event_async(AuctionShim::from(decision), store).await
 }
 
 /// Resolves the current highest bidder and the displayed current price from the

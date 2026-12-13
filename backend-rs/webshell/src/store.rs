@@ -2,7 +2,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use appcore::config::AuctionConfig;
-use appcore::evaluators::{AuctionDecision, InvariantViolation, evaluate_auction};
+use appcore::evaluators::InvariantViolation;
 use appcore::queries::{self, AuctionSummary, OpenAuction};
 use appcore::state::{AuctionState, OutbidReconstruction, UserState};
 use deadpool_postgres::{Object, Pool};
@@ -137,19 +137,6 @@ impl StoreHandle {
             outcome
                 .map_err(|_| EvalError::StoreError("Db backend died".into()))
                 .and_then(core::convert::identity)
-        })
-    }
-
-    pub fn evaluate_auction<D>(
-        &self,
-        decision: D,
-    ) -> impl Future<Output = EvalOutcome<D::Output>> + '_
-    where
-        D: AuctionDecision + Send + 'static,
-        D::Output: Send + 'static,
-    {
-        self.dispatch_eval(move |mut object| async move {
-            evaluate_auction(decision, &mut PostgresStore::new(&mut **object)).await
         })
     }
 

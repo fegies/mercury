@@ -2,9 +2,7 @@ use uuid::Uuid;
 
 use wellspring::{Decision, DecisionResult, evaluate_event_async};
 
-use appcore::evaluators::{
-    AuctionDecision, AuctionDecisionResult, InvariantViolation, evaluate_auction,
-};
+use appcore::evaluators::{AuctionDecision, AuctionDecisionResult, InvariantViolation};
 use appcore::{
     AUCTION_EVENT_TYPES, AUCTION_UPDATED, AuctionCloseReason, AuctionClosed, AuctionCreated,
     AuctionSelector, AuctionState,
@@ -106,7 +104,7 @@ async fn execute_retries_on_conflict_and_converges_with_fresh_context() {
     let decision = EchoDecision {
         input: closed(auction_id, AuctionCloseReason::Manual),
     };
-    let result = evaluate_auction(decision, &mut store).await;
+    let result = evaluate_event_async(decision.as_decision(), &mut store).await;
 
     assert_eq!(result.unwrap().unwrap(), ());
     assert_eq!(store.events().len(), 2);

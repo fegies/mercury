@@ -124,11 +124,13 @@ Rootless notes:
   by you works directly).
 
 `MERCURY_DATABASE_URL` and the `MERCURY_OIDC_*` variables are
-the only required ones; everything else has sane defaults. The container has
-no built-in file-based secret loading — inject secrets as plain environment
-variables via your orchestrator's secret mechanism (docker secrets must be
-materialised into env by the runner, e.g. `env_file` in compose, or
-`--env-file`).
+the only required set — additionally, `MERCURY_SESSION_SIGNING_KEY` is required
+outside `MERCURY_ENVIRONMENT=development` (so, in the image, always); without
+a persistent key every restart invalidates existing session cookies. Everything
+else has sane defaults. The container has no built-in file-based secret
+loading — inject secrets as plain environment variables via your
+orchestrator's secret mechanism (docker secrets must be materialised into env
+by the runner, e.g. `env_file` in compose, or `--env-file`).
 
 ## Configuration reference
 
@@ -274,6 +276,10 @@ in the volume mounted at:
   1000 on the host** (`chown 1000:1000 /srv/mercury`), or use
   `--userns=keep-id` under rootless podman.
 - Backup: `podman run --rm -v mercury-images:/data alpine tar czf - -C /data .`
+- Back up **both** stores: the event store in PostgreSQL is the source of truth for every
+  auction and bid, and the volume holds the uploaded image blobs the events point at. Cover
+  PostgreSQL with your standard tooling (`pg_dump` or `pg_basebackup` + WAL archiving) and the
+  volume with the command above.
 
 ## TLS & proxying
 

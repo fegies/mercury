@@ -89,7 +89,7 @@ Container smoke test: `nix build .#tests.<system>.container`. Configuration
 - **No trailing commas**
 - **TypeScript:** Strict mode, use `type` imports where possible
 - **Components:** `.svelte` files in `src/lib/components/{admin,common}/`
-- **File naming:** `snake_case.svelte` for components (existing convention)
+- **File naming:** `snake_case.svelte` for components (the convention; `DateCountdownBadge.svelte` is the one CamelCase outlier)
 
 ### Backend (Rust, `backend-rs/`)
 

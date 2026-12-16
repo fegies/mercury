@@ -9,7 +9,7 @@ The backend is the **Rust webshell** (`backend-rs/`). The original ASP.NET Core 
 | Layer | Technology | Version |
 |---|---|---|
 | Frontend | SvelteKit + Svelte 5 (runes) | 3.0 / 5.57 |
-| UI | Skeleton UI (Rocket theme) + Tailwind CSS 4 | 3.1 / 4.1 |
+| UI | Skeleton UI (Rocket theme) + Tailwind CSS 4 | 3.1+ / 4.0+ (declared ranges) |
 | Backend | Rust + axum + tokio (workspace `backend-rs/`) | Rust 2024 edition |
 | Database | PostgreSQL via tokio-postgres + deadpool (single event-sourced `app_events` table) | 16+ (verified 16, 17, 18) |
 | Auth | OIDC (openidconnect crate) + signed session cookie | — |
@@ -191,6 +191,7 @@ SvelteKit is stateless: no database access, no server-side session state. Pages/
 
 **Admin:**
 - `EditableAuction` — Form for creating/editing auctions (multipart/form-data)
+- `CameraCapture` — "Take photo" file input with `capture="environment"` for phone-camera uploads
 
 ### API Client
 

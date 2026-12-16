@@ -6,8 +6,8 @@ minimum increment.
 
 ## Pricing model
 
-- Global minimum increment configured via typed config `AuctionConfig.MinBidIncrement` (default `0.50`).
-- Current price = `max(MinimumPrice, secondHighestMax + MinBidIncrement)`.
+- Global minimum increment configured via typed config `AuctionConfig.min_bid_increment` (default `0.50`).
+- Current price = `max(MinimumPrice, secondHighestMax + increment)`.
 - With only one bidder, the current price floors at `MinimumPrice`.
 - Different users with the **same maximum** resolve in favour of the **earlier** bidder (who keeps
   the lead); the later bidder becomes the second-highest.
@@ -17,17 +17,17 @@ minimum increment.
 
 ## Events
 
-**New:** `BidPlaced`
+**New:** `BidPlaced` — payload keys (camelCase JSON):
 
-- `AuctionId` (guid)
-- `BidderId` (guid, the user placing the maximum)
-- `MaximumAmount` (decimal, the user's maximum)
-- `Timestamp`
+- `auctionId` (guid)
+- `bidderId` (guid, the user placing the maximum)
+- `maximumAmount` (decimal, the user's maximum)
+- `timestamp` (in UTC; defaulted server-side when the event is appended without one)
 
 **Modified:** `AuctionClosed`
 
-- adds `Guid? WinnerUserId`
-- adds `decimal? WinningPrice`
+- adds `winnerUserId` (guid, optional — null with no bids)
+- adds `winningPrice` (decimal, optional — null with no bids)
 
 ## Given / When / Then
 
@@ -76,19 +76,21 @@ minimum increment.
 ### G7 — Close records winner
 - **Given** an auction with at least one bid
 - **When** the auction is closed
-- **Then** the `AuctionClosed` event records `WinnerUserId` = the highest bidder
-- **And** `WinningPrice` = the final current price
+- **Then** the `AuctionClosed` event records `winnerUserId` = the highest bidder
+- **And** `winningPrice` = the final current price
 - **And** no further bids are accepted (auction is regard as closed)
 
 ### G8 — No bids on close
 - **Given** an auction with zero bids
 - **When** the auction is closed
-- **Then** `WinnerUserId` is null (no winner is recorded)
+- **Then** `winnerUserId` is null (no winner is recorded)
 
 ### G9 — Bid on a closed / unpublished / nonexistent auction (rejected)
 - **Given** an auction that is closed (or unpublished, or nonexistent)
 - **When** a user submits a bid
-- **Then** the request is rejected (404 for nonexistent, 400 for closed/unpublished)
+- **Then** the request is rejected with a 400 invariant violation (a nonexistent auction is
+  "Auction does not exist." on the bid path — 404 is reserved for the `GET` detail and image
+  routes)
 
 ### G10 — Self-visibility in the summary
 - **Given** the signed-in user has placed the highest bid on an auction
@@ -109,7 +111,10 @@ minimum increment.
 
 ## Constraints
 
-- The increment is a typed config value bound to `AuctionConfig` in `BackendConfig` and injected via
-  DI; it is never reads an arbitrary string key at runtime.
-- Controllers stay slim: parse the request, call the injected handler, map the result.
-- `BidPlaced` is folded into `AuctionState` and registered in `EventTypeNames` / `EventSerializer`.
+- The increment is a typed config value: `AuctionConfig` (`appcore`), bound once at startup by
+  `AppConfig::from_env()` (`MERCURY_AUCTION_MIN_BID_INCREMENT`) and read from `AppState` in the
+  handler — the webshell never reads an arbitrary environment variable at request time.
+- Handlers stay slim: parse the request, call one `StoreHandle` method, map the result through
+  `WebshellError`.
+- `BidPlaced` is folded into `AuctionState` and registered in `appcore/src/events.rs`
+  (`BID_PLACED`, its `DecodedEvent` variant and its `decode_deserializer` arm).

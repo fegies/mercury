@@ -12,18 +12,18 @@ This document covers the full lifecycle of an auction in Project Mercury: creati
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | Unique identifier for the auction. Generated server-side. |
-| `Title` | `string` | Display name of the auction. |
-| `Description` | `string` | Longer description of the item or auction terms. |
-| `MinimumPrice` | `decimal` | Lowest acceptable bid. |
-| `ClosureTime` | `DateTime` | UTC timestamp after which no new bids are accepted. |
-| `IsPublished` | `bool?` | Whether the auction is visible to non-admin users. Unpublished auctions are hidden from them (404). |
+| `auctionId` | guid | Unique identifier for the auction. Generated server-side. |
+| `title` | string | Display name of the auction. |
+| `description` | string | Longer description of the item or auction terms. |
+| `minimumPrice` | decimal | Lowest acceptable bid. |
+| `closureTime` | datetime | UTC timestamp after which no new bids are accepted. |
+| `isPublished` | bool? | Whether the auction is visible to non-admin users. Unpublished auctions are hidden from them (404). |
 
 ### Invariants
 
 - `Title` must be non-empty.
 - `MinimumPrice` must be greater than or equal to 0.
-- `ClosureTime` must be in the future at the time of creation.
+- `closureTime` must be in the future at the time of creation.
 - Only users with the Admin role may create auctions.
 
 ### User Story
@@ -47,17 +47,17 @@ As an admin, I want to create a new auction with a title, description, minimum p
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction being modified. |
-| `Title` | `string?` | New title, or null if unchanged. |
-| `Description` | `string?` | New description, or null if unchanged. |
-| `MinimumPrice` | `decimal?` | New minimum price, or null if unchanged. |
-| `IsPublished` | `bool?` | Publish/unpublish toggle, or null if unchanged. |
+| `auctionId` | guid | The auction being modified. |
+| `title` | string? | New title, or null if unchanged. |
+| `description` | string? | New description, or null if unchanged. |
+| `minimumPrice` | decimal? | New minimum price, or null if unchanged. |
+| `isPublished` | bool? | Publish/unpublish toggle, or null if unchanged. |
 
 All optional fields are nullable. Only the fields present (non-null) in the event represent changes. This keeps events minimal and allows consumers to distinguish intentional changes from unchanged values. Closure time changes use the dedicated `AuctionCloseExtended` event described below.
 
 ### Invariants
 
-- The target auction must not already be closed — with one exception: the publish/unpublish toggle (`IsPublished`) is still accepted on a closed auction; content edits are rejected.
+- The target auction must not already be closed — with one exception: the publish/unpublish toggle (`isPublished`) is still accepted on a closed auction; content edits are rejected.
 - If `Title` is provided, it must be non-empty.
 - If `MinimumPrice` is provided, it must be greater than or equal to 0.
 - Only users with the Admin role may update auctions.
@@ -83,14 +83,14 @@ As an admin, I want to edit the title, description, or minimum price of an open 
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction whose closure is being extended. |
-| `NewClosureTime` | `DateTime` | The new, later closure time. |
+| `auctionId` | guid | The auction whose closure is being extended. |
+| `newClosureTime` | datetime | The new, later closure time. |
 
 ### Invariants
 
 - The target auction must not already be closed.
-- `NewClosureTime` must be in the future.
-- `NewClosureTime` must be later than the current closure time. The closure date can only be extended, never moved earlier.
+- `newClosureTime` must be in the future.
+- `newClosureTime` must be later than the current closure time. The closure date can only be extended, never moved earlier.
 - Only users with the Admin role may extend an auction's closure time.
 
 ### User Story
@@ -117,16 +117,16 @@ As an admin, I want to extend an auction's closing time so that bidders have mor
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction receiving images. |
-| `Images` | `List<ImageRecord>` | List of added images. |
+| `auctionId` | guid | The auction receiving images. |
+| `images` | list | List of added images, each `{ id, filePath, hash }`. |
 
-Each `ImageRecord`:
+Each image record:
 
 | Field | Type | Description |
 |---|---|---|
-| `Id` | `Guid` | Unique identifier for the image. |
-| `FilePath` | `string` | Path to the stored image file on disk. |
-| `Hash` | `string` | Content hash for deduplication and integrity checks. |
+| `id` | guid | Unique identifier for the image. |
+| `filePath` | string | Path to the stored image file on disk. |
+| `hash` | string | Content hash for deduplication and integrity checks. |
 
 #### Invariants
 
@@ -152,8 +152,8 @@ As an admin, I want to upload one or more images to an auction so that bidders c
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction losing images. |
-| `ImageIds` | `List<Guid>` | Identifiers of the images to remove. |
+| `auctionId` | guid | The auction losing images. |
+| `imageIds` | array of guids | Identifiers of the images to remove. |
 
 #### Invariants
 
@@ -181,8 +181,8 @@ As an admin, I want to remove images from an auction so that incorrect or outdat
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction being closed. |
-| `Reason` | `enum` | `Manual` — admin closed the auction early. `Expired` — the closure time was reached. |
+| `auctionId` | guid | The auction being closed. |
+| `reason` | enum | `Manual` — admin closed the auction early. `Expired` — the closure time was reached. |
 
 ### Invariants
 
@@ -203,21 +203,21 @@ As an admin, I want to close an auction before its scheduled end time so that bi
 
 #### Automatic Closure
 
-1. When an auction is created or its closure is extended, an `AuctionExpiryElapsed` deadline is (re)scheduled in the in-process scheduler. Closing or cancelling an auction removes its deadline.
-2. The `AuctionExpiryWorker` background service consumes the timeline and, once an `AuctionClosed` event for the auction was never committed, an `AuctionClosed` event is persisted with `Reason = Expired`.
+1. When an `AuctionCreated` or `AuctionCloseExtended` event is committed, the expiry worker re-arms the auction's deadline in the in-process `DeadlineScheduler`. A close (manual or expired) or a cancel removes it.
+2. When a deadline matures, the expiry worker (`backend-rs/webshell/src/expiry.rs`) evaluates `CloseAuction` with reason `Expired`; only when that append actually commits is the auction closed with `Reason = Expired`, and the committed `AuctionClosed` is emitted on the app bus for live subscribers.
 3. The auction is marked as closed in all subsequent queries.
 
 Implementation notes:
 
-- The scheduler is **not** the source of truth. It is an in-memory, loss-tolerant wakeup index: expiry yields (`AuctionExpiryElapsed`) only tell the worker to *check* the log, and the close itself is a normal, conflict-guarded store append. A missed signal is recovered on the next process start, when the worker re-reads all auction events and re-arms deadlines for open auctions.
-- Deadlines further than 24h ahead are handled by re-arming the clock in capped hops, so multi-month auctions cost nothing to keep running.
-- Perceived races (a manual close or cancellation landing before the expiry append, an auction already closed, or an unknown id) surface as benign invariant violations and are logged, not retried. The worker is at-most-once: if the close cannot converge after exhausting the configured retries, the error is logged and the auction is left open for the next reconciliation.
+- The scheduler is **not** the source of truth. It is an in-memory, loss-tolerant wakeup index: a matured deadline only tells the worker to *check* the log, and the close itself is a normal, conflict-guarded store append. A missed signal is recovered on the next process start, when the worker reconciles over the open set produced by `queries::open_auctions` and re-arms deadlines for every auction still open.
+- Deadlines further than 24h ahead are handled by re-arming the clock in capped hops (the scheduler's `WAKE_CAP`), so multi-month auctions cost nothing to keep running.
+- Perceived races (a manual close or cancellation landing before the expiry append, an auction already closed) surface as benign rejections and are logged, not retried; a store fault re-arms the deadline 10 s later so the auction is never stranded open. The worker is at-most-once: if the close cannot converge after exhausting the evaluate loop's commit attempts, the error is logged and the auction is left open until the next deadline (or the next restart's reconcile).
 
 ---
 
 ## State Reconstruction
 
-Current auction state is derived by replaying events in `SequenceId` order:
+Current auction state is derived by replaying events in `sequence_id` order:
 
 ```
 State = fold over [AuctionCreated, AuctionUpdated..., AuctionCloseExtended..., AuctionImagesAdded..., AuctionImagesRemoved..., AuctionClosed, AuctionCancelled]
@@ -243,7 +243,7 @@ An auction that has received an `AuctionClosed` or `AuctionCancelled` event is c
 
 | Field | Type | Description |
 |---|---|---|
-| `AuctionId` | `Guid` | The auction being cancelled. |
+| `auctionId` | guid | The auction being cancelled. |
 
 ### Invariants
 
@@ -259,8 +259,8 @@ As an admin, I want to cancel an open auction so that the sale is abandoned enti
 
 1. Admin triggers cancellation on an open auction.
 2. An `AuctionCancelled` event is persisted.
-3. The auction is marked as closed **and** cancelled (`IsClosed = true`, `IsCancelled = true`) in all subsequent queries. No winner fields are set.
+3. The auction is marked as closed **and** cancelled (`is_closed = true`, `is_cancelled = true` in the `AuctionState` fold) in all subsequent queries. No winner fields are set.
 
 ### State Reconstruction
 
-An auction that has received an `AuctionCancelled` event is terminal. Unlike `AuctionClosed`, cancellation never fills in `WinnerUserId` or `WinningPrice`.
+An auction that has received an `AuctionCancelled` event is terminal. Unlike `AuctionClosed`, cancellation never fills in `winnerUserId` or `winningPrice`.

@@ -133,6 +133,7 @@ All settings are `MERCURY_*` environment variables bound to `AppConfig` (`webshe
 | `MERCURY_LISTING_RECENTLY_CLOSED_DAYS` | `listing_recently_closed_days` (3) |
 | `MERCURY_STATIC_ROOT` | `static_root` |
 | `MERCURY_FRONTEND_URL` | `frontend_url` |
+| `MERCURY_PUBLIC_URL` | `public_url` (optional public origin for OIDC/logout redirects) |
 
 ### Authorization
 

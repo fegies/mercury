@@ -51,6 +51,9 @@ fn header_str<'a>(parts: &'a Parts, name: &HeaderName) -> Option<&'a str> {
 }
 
 pub fn forwarded_base_url(parts: &Parts, config: &AppConfig) -> String {
+    if let Some(public_url) = &config.public_url {
+        return public_url.clone();
+    }
     let forwarded = resolve_forwarded(
         header_str(parts, &X_FORWARDED_FOR),
         header_str(parts, &X_FORWARDED_PROTO),
@@ -177,6 +180,58 @@ impl FromRequestParts<AppState> for AdminUser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parts(headers: &[(&str, &str)]) -> Parts {
+        let mut builder = axum::http::Request::builder().uri("/");
+        for (name, value) in headers {
+            builder = builder.header(*name, *value);
+        }
+        builder.body(()).unwrap().into_parts().0
+    }
+
+    fn config(public_url: Option<&str>) -> AppConfig {
+        AppConfig {
+            bind_addr: "127.0.0.1:5023".parse().unwrap(),
+            database_url: String::new(),
+            trusted_proxies: Vec::new(),
+            environment: crate::config::Environment::Development,
+            oidc: crate::config::OidcConfig {
+                authority_url: "https://idp.example.com".to_string(),
+                client_id: "client".to_string(),
+                client_secret: "secret".to_string(),
+                provider_type: crate::config::ProviderType::Generic,
+            },
+            image_storage_base_path: "data/images".to_string(),
+            auction_config: appcore::config::AuctionConfig::default(),
+            listing_recently_closed_days: 3,
+            session_signing_key: None,
+            static_root: None,
+            frontend_url: None,
+            public_url: public_url.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn public_url_takes_precedence_over_forwarded_headers() {
+        let parts = parts(&[
+            ("host", "backend.internal:5023"),
+            ("x-forwarded-host", "spoofed.example"),
+            ("x-forwarded-proto", "http"),
+        ]);
+        assert_eq!(
+            forwarded_base_url(&parts, &config(Some("https://auctions.example.org"))),
+            "https://auctions.example.org"
+        );
+    }
+
+    #[test]
+    fn forwarded_headers_derive_the_base_url_without_public_url() {
+        let parts = parts(&[("host", "auctions.example.com")]);
+        assert_eq!(
+            forwarded_base_url(&parts, &config(None)),
+            "http://auctions.example.com"
+        );
+    }
 
     #[test]
     fn local_urls_are_accepted() {

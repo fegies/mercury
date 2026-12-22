@@ -197,7 +197,9 @@ which the webshell handles directly at the public port (`/api/*` never
 leaves the webshell). Register
 `https://<public-host>/signedout` as a **post-logout redirect URI** as
 well: the UI's "sign out of SSO" action performs RP-initiated logout
-against that address (a plain logout only clears the local cookie).
+against that address (a plain logout only clears the local cookie). Set
+`MERCURY_PUBLIC_URL` to the deployment origin when the public scheme/host
+should be pinned rather than derived from incoming forwarded headers.
 
 The authority must use **HTTPS**: outside the `MERCURY_ENVIRONMENT=development`
 backend the container refuses to start with a plain-HTTP
@@ -228,6 +230,7 @@ users), so users who are actively working rarely notice it. Consequences:
 
 | Variable                              | Meaning                                              | Default                    |
 | ------------------------------------- | ---------------------------------------------------- | -------------------------- |
+| `MERCURY_PUBLIC_URL`                  | Optional public deployment origin as `proto://host[:port]` (no path/query/fragment/userinfo), e.g. `https://auctions.example.org`. Pins the OIDC redirect URI (`/api/signin-oidc`), post-logout redirect URI (`/signedout`), and reverse-proxy forwarded origin instead of deriving them from forwarded/host headers. Must be `https://` outside development; plain `http://` is only accepted with `MERCURY_ENVIRONMENT=development` | — (derived from request headers) |
 | `MERCURY_AUCTION_MIN_BID_INCREMENT`   | Minimum over-bid amount                              | `0.50`                     |
 | `MERCURY_ENVIRONMENT`                 | `development` or `production` (keep `production` in deployment) | `production` (set by image)|
 | `MERCURY_TRUSTED_PROXIES`             | Comma-separated proxy IPs whose `X-Forwarded-*` headers the backend trusts. Must now list the **TLS terminator itself**: the webshell's TCP peer is the terminator, and without this list the forwarded headers are ignored (there is no internal proxy hop any more) | (loopback only) |
@@ -306,7 +309,8 @@ proxy). The contract:
    (`MERCURY_FRONTEND_URL`). On the way through it passes
    `X-Forwarded-For` untouched (the terminator owns it), forwards
    `X-Forwarded-Proto` (the terminator's value, else `http`), and sets
-   `X-Forwarded-Host` from the request `Host`. It re-derives scheme, host
+   `X-Forwarded-Host` from the request `Host` — or pins both to
+   `MERCURY_PUBLIC_URL` when that is set. It re-derives scheme, host
    and client IP from the forwarded headers, keeping OIDC redirect URIs and
    cookies correct. Request bodies are capped at 30 MiB, pairing with the
    frontend's `BODY_SIZE_LIMIT=30M`; keep `client_max_body_size 30m` at the
@@ -498,7 +502,9 @@ configuration.
   check on demand.
 - **Logs**: the entrypoint and both services write straight to the
   container's stdout/stderr — `docker logs` / `podman logs` show everything,
-  no flags needed.
+  no flags needed. The backend defaults to `info`; set `RUST_LOG=debug` to
+  include per-request logs (method, URI, response status, latency) and other
+  debug diagnostics.
 - **Shutdown**: `docker stop`/`podman stop` sends SIGTERM to tini, which
   forwards it to the entrypoint; both services are stopped gracefully
   (a few seconds) and the container exits cleanly.

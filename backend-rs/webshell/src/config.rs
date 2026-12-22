@@ -59,6 +59,7 @@ pub struct AppConfig {
     pub session_signing_key: Option<String>,
     pub static_root: Option<PathBuf>,
     pub frontend_url: Option<SocketAddr>,
+    pub public_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -77,6 +78,7 @@ pub struct RawConfig<'a> {
     pub session_signing_key: Option<&'a str>,
     pub static_root: Option<&'a str>,
     pub frontend_url: Option<&'a str>,
+    pub public_url: Option<&'a str>,
 }
 
 impl AppConfig {
@@ -102,6 +104,7 @@ impl AppConfig {
             session_signing_key: std::env::var("MERCURY_SESSION_SIGNING_KEY").ok().as_deref(),
             static_root: std::env::var("MERCURY_STATIC_ROOT").ok().as_deref(),
             frontend_url: std::env::var("MERCURY_FRONTEND_URL").ok().as_deref(),
+            public_url: std::env::var("MERCURY_PUBLIC_URL").ok().as_deref(),
         })
     }
 
@@ -252,6 +255,15 @@ impl AppConfig {
             Some(value) => Some(parse_frontend_url(value)?),
         };
 
+        let public_url = match raw
+            .public_url
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            None => None,
+            Some(value) => Some(parse_public_url(value, environment)?),
+        };
+
         Ok(Self {
             bind_addr,
             database_url: database_url.to_string(),
@@ -269,6 +281,7 @@ impl AppConfig {
             session_signing_key,
             static_root,
             frontend_url,
+            public_url,
         })
     }
 }
@@ -316,6 +329,59 @@ fn parse_authority(value: Option<&str>, environment: Environment) -> Result<Stri
         }
     }
     Ok(value.to_string())
+}
+
+fn parse_public_url(value: &str, environment: Environment) -> Result<String, String> {
+    let url = Url::parse(value)
+        .map_err(|_| format!("MERCURY_PUBLIC_URL is not a valid URL, got '{value}'."))?;
+    match url.scheme() {
+        "https" => {}
+        "http" if environment == Environment::Development => {}
+        "http" => {
+            return Err(
+                "MERCURY_PUBLIC_URL uses plain HTTP, but the app runs outside development. \
+                 Use an HTTPS public URL (plain-HTTP URLs are only supported with \
+                 MERCURY_ENVIRONMENT=development)."
+                    .into(),
+            );
+        }
+        scheme => {
+            return Err(format!(
+                "MERCURY_PUBLIC_URL must use the http or https scheme, got '{scheme}'."
+            ));
+        }
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!(
+            "MERCURY_PUBLIC_URL must not include userinfo, got '{value}'."
+        ));
+    }
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return Err(format!(
+            "MERCURY_PUBLIC_URL must include a host, got '{value}'."
+        ));
+    };
+    if !matches!(url.path(), "" | "/") {
+        return Err(format!(
+            "MERCURY_PUBLIC_URL must not include a path, got '{value}'."
+        ));
+    }
+    if url.query().is_some() {
+        return Err(format!(
+            "MERCURY_PUBLIC_URL must not include a query, got '{value}'."
+        ));
+    }
+    if url.fragment().is_some() {
+        return Err(format!(
+            "MERCURY_PUBLIC_URL must not include a fragment, got '{value}'."
+        ));
+    }
+    let mut normalized = format!("{}://{host}", url.scheme());
+    if let Some(port) = url.port() {
+        normalized.push(':');
+        normalized.push_str(&port.to_string());
+    }
+    Ok(normalized)
 }
 
 fn parse_bind_addr(value: &str) -> Result<SocketAddr, String> {
@@ -413,6 +479,7 @@ mod tests {
         assert_eq!(config.image_storage_base_path, "data/images");
         assert_eq!(config.static_root, None);
         assert_eq!(config.frontend_url, None);
+        assert_eq!(config.public_url, None);
     }
 
     #[test]
@@ -945,5 +1012,101 @@ mod tests {
         raw.frontend_url = Some("http://127.0.0.1");
         let error = AppConfig::from_raw(&raw).err().expect("config should fail");
         assert!(error.contains("MERCURY_FRONTEND_URL"), "{error}");
+    }
+
+    #[test]
+    fn parses_and_normalizes_the_public_url() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.public_url = Some(" https://auctions.example.org/ ");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.public_url.as_deref(),
+            Some("https://auctions.example.org")
+        );
+
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.public_url = Some("https://auctions.example.org:8443/");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(
+            config.public_url.as_deref(),
+            Some("https://auctions.example.org:8443")
+        );
+    }
+
+    #[test]
+    fn blank_public_url_is_unset() {
+        for value in [None, Some(""), Some("   ")] {
+            let mut raw = raw_with(
+                Some("http://127.0.0.1:5023"),
+                Some(DB),
+                None,
+                Some("production"),
+            );
+            raw.public_url = value;
+            let config = AppConfig::from_raw(&raw).expect("config should parse");
+            assert_eq!(config.public_url, None);
+        }
+    }
+
+    #[test]
+    fn allows_plain_http_public_url_in_development() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("development"),
+        );
+        raw.public_url = Some("http://localhost:5023/");
+        let config = AppConfig::from_raw(&raw).expect("config should parse");
+        assert_eq!(config.public_url.as_deref(), Some("http://localhost:5023"));
+    }
+
+    #[test]
+    fn rejects_plain_http_public_url_outside_development() {
+        let mut raw = raw_with(
+            Some("http://127.0.0.1:5023"),
+            Some(DB),
+            None,
+            Some("production"),
+        );
+        raw.public_url = Some("http://auctions.example.org");
+        let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+        assert!(
+            error.contains("MERCURY_PUBLIC_URL") && error.contains("plain HTTP"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_public_urls() {
+        for value in [
+            "not a url",
+            "ftp://auctions.example.org",
+            "https://",
+            "https://user:pass@auctions.example.org",
+            "https://auctions.example.org/auctions",
+            "https://auctions.example.org/?a=1",
+            "https://auctions.example.org/#fragment",
+        ] {
+            let mut raw = raw_with(
+                Some("http://127.0.0.1:5023"),
+                Some(DB),
+                None,
+                Some("production"),
+            );
+            raw.public_url = Some(value);
+            let error = AppConfig::from_raw(&raw).err().expect("config should fail");
+            assert!(error.contains("MERCURY_PUBLIC_URL"), "{value}: {error}");
+        }
     }
 }

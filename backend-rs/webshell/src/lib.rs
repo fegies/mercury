@@ -72,7 +72,10 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
         app = app.nest_service("/_app/immutable", frontend::static_service(root));
     }
     if let Some(addr) = state.config.frontend_url {
-        app = app.fallback(frontend::proxy_fallback(addr));
+        app = app.fallback(frontend::proxy_fallback(
+            addr,
+            state.config.public_url.clone(),
+        ));
     }
 
     let app = app
@@ -81,7 +84,8 @@ pub fn build_router_with_session_key(state: AppState, key: Key) -> Router {
 
     // Outermost so every response — static, proxied, API, 404 — gets the
     // baseline security headers, overwriting whatever handlers set.
-    app.layer(middleware::from_fn(frontend::security_headers))
+    app.layer(middleware::from_fn(frontend::request_logging))
+        .layer(middleware::from_fn(frontend::security_headers))
 }
 
 async fn healthz() -> &'static str {
@@ -135,7 +139,13 @@ mod tests {
             session_signing_key: None,
             static_root: None,
             frontend_url: None,
+            public_url: None,
         }
+    }
+
+    fn with_public_url(mut config: AppConfig, public_url: &str) -> AppConfig {
+        config.public_url = Some(public_url.to_string());
+        config
     }
 
     // The pool never connects in tests: store-backed paths fail lazily.
@@ -420,6 +430,21 @@ mod tests {
         assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
         assert!(set_cookie.contains("SameSite=Lax"), "{set_cookie}");
         assert!(set_cookie.contains("Max-Age="), "{set_cookie}");
+    }
+
+    #[tokio::test]
+    async fn public_url_pins_the_oidc_redirect_uri() {
+        let state = test_state_with_config(with_public_url(
+            test_config(),
+            "https://auctions.example.org",
+        ));
+        let response = get_response(state, &Key::generate(), "GET", "/api/userinfo/me", None).await;
+        assert_eq!(response.status(), StatusCode::FOUND);
+        let target = location(&response);
+        assert!(
+            target.contains("redirect_uri=https%3A%2F%2Fauctions.example.org%2Fapi%2Fsignin-oidc"),
+            "{target}"
+        );
     }
 
     #[tokio::test]
@@ -1154,6 +1179,36 @@ mod tests {
         assert_eq!(echoed["x_custom"], "hello");
         assert_eq!(echoed["connection"], serde_json::Value::Null);
         assert_eq!(echoed["x_drop_me"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn proxied_requests_use_the_public_url_origin() {
+        let (addr, _) = spawn_echo_server().await;
+        let state = test_state_with_config(with_public_url(
+            with_frontend_url(test_config(), addr),
+            "https://auctions.example.org",
+        ));
+        let response = build_router_with_session_key(state, Key::generate())
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/echo")
+                    .header(header::HOST, "127.0.0.1:5023")
+                    .header("x-forwarded-proto", "http")
+                    .header("x-forwarded-host", "spoofed.example")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let echoed: serde_json::Value = serde_json::from_slice(body.as_ref()).unwrap();
+        assert_eq!(echoed["x_forwarded_proto"], "https");
+        assert_eq!(echoed["x_forwarded_host"], "auctions.example.org");
     }
 
     #[tokio::test]

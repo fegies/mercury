@@ -2,7 +2,7 @@
 	import UserAvatar from '#lib/components/common/user_avatar.svelte';
 	import { LiveStream, provide_live_stream } from '#lib/live.js';
 	import type { LayoutProps } from './$types';
-	import { AppBar, createToaster, Toaster } from '@skeletonlabs/skeleton-svelte';
+	import { AppBar, createToaster, Toast } from '@skeletonlabs/skeleton-svelte';
 	import { onDestroy } from 'svelte';
 	import { resolve } from '$app/paths';
 
@@ -47,8 +47,8 @@
 
 <!-- App Bar -->
 <AppBar>
-	{#snippet lead()}
-		<div class="flex flex-wrap items-center gap-3 sm:gap-10">
+	<AppBar.Toolbar class="grid-cols-[auto_1fr_auto]">
+		<AppBar.Lead class="flex flex-wrap items-center gap-3 sm:gap-10">
 			<a href={resolve('')} class="card p-3 sm:p-5">
 				<strong class="text-xl uppercase">{data.branding}</strong>
 			</a>
@@ -56,29 +56,43 @@
 			{#if data.me?.canStartAuctions}
 				<a href={resolve('manage-auctions')} class="card p-3 sm:p-5">Manage Auctions</a>
 			{/if}
-		</div>
-	{/snippet}
+		</AppBar.Lead>
 
-	{#snippet trail()}
-		<UserAvatar user={data?.me?.userinfo}>
-			{#snippet menu()}
-				<form method="post" action="/api/logout">
-					<button type="submit" class="block w-full cursor-pointer text-left hover:underline">
-						Logout
-					</button>
-				</form>
-				<form method="post" action="/api/logout?idp=true">
-					<button type="submit" class="block w-full cursor-pointer text-left hover:underline">
-						Sign out of SSO
-					</button>
-				</form>
-			{/snippet}
-		</UserAvatar>
-	{/snippet}
+		<AppBar.Trail>
+			<UserAvatar user={data?.me?.userinfo}>
+				{#snippet menu()}
+					<form method="post" action="/api/logout">
+						<button type="submit" class="block w-full cursor-pointer text-left hover:underline">
+							Logout
+						</button>
+					</form>
+					<form method="post" action="/api/logout?idp=true">
+						<button type="submit" class="block w-full cursor-pointer text-left hover:underline">
+							Sign out of SSO
+						</button>
+					</form>
+				{/snippet}
+			</UserAvatar>
+		</AppBar.Trail>
+	</AppBar.Toolbar>
 </AppBar>
 
 <div class="container mx-auto mt-10">
 	{@render children()}
 </div>
 
-<Toaster {toaster}></Toaster>
+<Toast.Group {toaster}>
+	{#snippet children(toast)}
+		<Toast {toast}>
+			<Toast.Message>
+				<Toast.Title>{toast.title}</Toast.Title>
+				{#if toast.description}
+					<Toast.Description>{toast.description}</Toast.Description>
+				{/if}
+			</Toast.Message>
+			{#if toast.closable}
+				<Toast.CloseTrigger />
+			{/if}
+		</Toast>
+	{/snippet}
+</Toast.Group>

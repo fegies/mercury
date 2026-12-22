@@ -89,13 +89,15 @@
 					{#if i_am_highest_bidder}
 						<span
 							class="inline-flex items-center rounded-md bg-green-400/10 px-2 py-1 align-middle text-xs font-medium text-green-400 inset-ring inset-ring-green-500/20"
-							>You are the highest bidder</span
 						>
+							You are the highest bidder
+						</span>
 					{:else if i_placed_a_bet}
 						<span
 							class="inline-flex items-center rounded-md bg-red-400/10 px-2 py-1 text-xs font-medium text-red-400 inset-ring inset-ring-red-400/20"
-							>You have been outbid</span
 						>
+							You have been outbid
+						</span>
 					{/if}
 				</p>
 

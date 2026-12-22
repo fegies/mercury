@@ -7,3 +7,4 @@ bun.lockb
 
 # Generated code
 /src/lib/client
+/openapi/webshell_backend.json

@@ -22,9 +22,9 @@
 					<span class="badge preset-filled-error-500">Closed</span>
 				{/if}
 				<a class="btn preset-tonal" href={resolve(`auctions/${auction.id}`)}>View</a>
-				<a class="btn preset-filled-primary-500" href={resolve(`manage-auctions/${auction.id}`)}
-					>Edit</a
-				>
+				<a class="btn preset-filled-primary-500" href={resolve(`manage-auctions/${auction.id}`)}>
+					Edit
+				</a>
 			</div>
 		{/each}
 	</div>

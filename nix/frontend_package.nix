@@ -8,7 +8,7 @@ buildNpmPackage {
 
   src = sources;
 
-  npmDepsHash = "sha256-zsVO9jeEQ7w7OcEXX0INoUX6Ig0FvhZrBmtHBzjY7oU=";
+  npmDepsHash = "sha256-gN2R2bNf2rx9TUgLaQfVaFZrU7I5Bsfebn76e4e0bNs=";
 
   npmPackFlags = ["--ignore-scripts"];
 

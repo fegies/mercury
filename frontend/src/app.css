@@ -3,7 +3,5 @@
 @plugin '@tailwindcss/typography';
 
 @import '@skeletonlabs/skeleton';
-@import '@skeletonlabs/skeleton/optional/presets';
+@import '@skeletonlabs/skeleton-svelte';
 @import '@skeletonlabs/skeleton/themes/rocket';
-
-@source '../node_modules/@skeletonlabs/skeleton-svelte/dist';

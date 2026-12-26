@@ -8,15 +8,13 @@
 	import IconFile from '@lucide/svelte/icons/paperclip';
 	import IconRemove from '@lucide/svelte/icons/circle-x';
 
-	type UploadApi = { acceptedFiles: File[]; setFiles: (files: File[]) => void };
-
 	let { data, form }: { data: PageData; form: ActionData } = $props();
 
 	let auction = $derived(form?.auction ?? data.auction);
-	let upload_api = $state<UploadApi | null>(null);
+	let files = $state<File[]>([]);
 
 	function add_capture(file: File) {
-		upload_api?.setFiles([...(upload_api?.acceptedFiles ?? []), file]);
+		files = [...files, file];
 	}
 </script>
 
@@ -53,7 +51,7 @@
 	{#if data.auction.imageUrls.length > 0}
 		<div class="flex flex-wrap gap-3">
 			{#each data.auction.imageUrls as url (url)}
-				{@const imageId = url.split('/').pop()}
+				{const imageId = url.split('/').pop()}
 				<div class="relative">
 					<img src={url} alt="" class="bg-surface-800 rounded-container size-32 object-contain" />
 					<form method="POST" action="?/remove_image">
@@ -75,20 +73,38 @@
 		enctype="multipart/form-data"
 		class="flex flex-col gap-4"
 	>
-		<label class="label">
-			<span class="label-text">Upload images</span>
-			<FileUpload
-				name="images"
-				accept="image/*"
-				classes="w-full"
-				maxFiles={20}
-				onApiReady={(api) => (upload_api = api)}
-			>
-				{#snippet iconInterface()}<IconDropzone class="size-8" />{/snippet}
-				{#snippet iconFile()}<IconFile class="size-4" />{/snippet}
-				{#snippet iconFileRemove()}<IconRemove class="size-4" />{/snippet}
-			</FileUpload>
-		</label>
+		<FileUpload
+			name="images"
+			accept="image/*"
+			class="w-full"
+			maxFiles={20}
+			acceptedFiles={files}
+			onFileChange={(details) => (files = details.acceptedFiles)}
+		>
+			<FileUpload.Label>Upload images</FileUpload.Label>
+			<FileUpload.Dropzone>
+				<IconDropzone class="size-8" />
+				<span>Select files or drag here.</span>
+				<FileUpload.Trigger>Browse Files</FileUpload.Trigger>
+				<FileUpload.HiddenInput />
+			</FileUpload.Dropzone>
+			{#if files.length > 0}
+				<FileUpload.ItemGroup>
+					{#each files as file (file)}
+						<FileUpload.Item {file}>
+							<FileUpload.ItemName class="flex items-center gap-4">
+								<IconFile class="size-4" />
+								<span>{file.name}</span>
+							</FileUpload.ItemName>
+							<FileUpload.ItemSizeText>{file.size} bytes</FileUpload.ItemSizeText>
+							<FileUpload.ItemDeleteTrigger>
+								<IconRemove class="size-4" />
+							</FileUpload.ItemDeleteTrigger>
+						</FileUpload.Item>
+					{/each}
+				</FileUpload.ItemGroup>
+			{/if}
+		</FileUpload>
 		<div class="flex gap-3">
 			<CameraCapture on_capture={add_capture}></CameraCapture>
 			<input type="submit" class="btn preset-filled-primary-500 w-fit" value="Add Images" />

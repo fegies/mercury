@@ -16,11 +16,20 @@
 	function toggleMenu() {
 		menu_open = !menu_open;
 	}
+
+	function initials(name: string) {
+		return [0, -1].map((index) => name.split(' ').at(index)?.charAt(0).toUpperCase()).join('');
+	}
 </script>
 
 <div>
 	<button onclick={toggleMenu}>
-		<Avatar src={user.profilePictureUrl || undefined} name={user.name} />
+		<Avatar>
+			{#if user.profilePictureUrl}
+				<Avatar.Image src={user.profilePictureUrl} alt={user.name} />
+			{/if}
+			<Avatar.Fallback>{initials(user.name)}</Avatar.Fallback>
+		</Avatar>
 	</button>
 
 	{#if menu_open}

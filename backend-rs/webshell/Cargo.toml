@@ -2,6 +2,7 @@
 name = "webshell"
 version.workspace = true
 edition.workspace = true
+default-run = "webshell"
 
 [lints]
 workspace = true
